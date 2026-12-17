@@ -6,6 +6,8 @@ public class ShortVideoDto
 {
     public Guid Id { get; set; }
 
+    public string MediaSourceId { get; set; } = string.Empty;
+
     public string Name { get; set; } = string.Empty;
 
     public string? Overview { get; set; }
@@ -42,4 +44,24 @@ public class ShortVideoFeedResult
     public int StartIndex { get; set; }
 
     public ShortVideoDto[] Items { get; set; } = Array.Empty<ShortVideoDto>();
+}
+
+public class ShortVideoSummaryDto
+{
+    public Guid Id { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public double DurationSeconds { get; set; }
+
+    public string? ParentName { get; set; }
+}
+
+public class ShortVideoListResult
+{
+    public int TotalRecordCount { get; set; }
+
+    public int StartIndex { get; set; }
+
+    public ShortVideoSummaryDto[] Items { get; set; } = Array.Empty<ShortVideoSummaryDto>();
 }

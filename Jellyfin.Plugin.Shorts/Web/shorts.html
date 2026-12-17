@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Jellyfin Shorts</title>
-  <link rel="stylesheet" href="/Shorts/web/shorts.css?v=20261112_02">
+  <link rel="stylesheet" href="/Shorts/web/shorts.css?v=20261217_03">
 </head>
 <body>
   <div id="shorts-container">
@@ -13,7 +13,10 @@
       <button id="btn-close" class="icon-btn" title="退出">
         <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
       </button>
-      <div id="top-title" class="top-title">Shorts</div>
+      <button id="btn-playlist" class="top-title-btn" type="button" title="选择从哪个视频开始">
+        <span id="top-title" class="top-title">Shorts</span>
+        <svg class="top-title-chevron" viewBox="0 0 24 24"><path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
+      </button>
       <div style="display:flex;gap:8px;">
         <button id="btn-random" class="icon-btn" title="播放模式">
           <span id="random-icon-wrapper" class="icon-wrapper"></span>
@@ -62,7 +65,7 @@
         <div class="action-btn">
           <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
         </div>
-        <span class="action-label">比例</span>
+        <span class="action-label" id="ratio-label">比例</span>
       </div>
 
       <div class="action-item" id="btn-quality">
@@ -99,8 +102,38 @@
         <div class="quality-options" id="quality-options"></div>
       </div>
     </div>
+
+    <!-- Aspect Ratio & Viewport Selector Bottom Sheet Modal -->
+    <div id="ratio-modal" class="modal-backdrop">
+      <div class="quality-sheet ratio-sheet">
+        <div class="sheet-header">
+          <span class="sheet-title">画面比例与视口设置</span>
+          <button id="btn-close-ratio" class="icon-btn-text">✕</button>
+        </div>
+        <div class="sheet-section-label">视口宽度（电脑 / 平板）</div>
+        <div class="viewport-toggle-group" id="viewport-mode-options"></div>
+        <div class="sheet-section-label">画面比例与填充</div>
+        <div class="quality-options" id="ratio-options"></div>
+      </div>
+    </div>
+
+    <!-- Playlist / Starting Video Picker Bottom Sheet Modal -->
+    <div id="playlist-modal" class="modal-backdrop">
+      <div class="quality-sheet playlist-sheet">
+        <div class="sheet-header">
+          <div>
+            <span class="sheet-title">选择起始视频</span>
+            <span id="playlist-count" class="playlist-count"></span>
+          </div>
+          <button id="btn-close-playlist" class="icon-btn-text">✕</button>
+        </div>
+        <input id="playlist-search" class="playlist-search" type="search" placeholder="搜索视频名称..." autocomplete="off">
+        <div id="playlist-items" class="playlist-list"></div>
+      </div>
+    </div>
   </div>
 
-  <script src="/Shorts/web/shorts.js?v=20261112_02"></script>
+  <script src="/Shorts/web/hls.min.js?v=20261217_03"></script>
+  <script src="/Shorts/web/shorts.js?v=20261217_04"></script>
 </body>
 </html>

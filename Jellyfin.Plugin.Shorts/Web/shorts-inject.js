@@ -74,7 +74,7 @@
     return modalEl;
   }
 
-  window.openShortsModal = function (folderId) {
+  window.openShortsModal = function (folderId, startItemId) {
     createModal();
 
     // Remove any previous iframe to free memory and prevent duplicate instances
@@ -91,6 +91,7 @@
 
     let url = `/Shorts/app?t=${Date.now()}`;
     if (folderId) url += `&folderId=${encodeURIComponent(folderId)}`;
+    if (startItemId) url += `&startItemId=${encodeURIComponent(startItemId)}`;
     if (userId) url += `&userId=${encodeURIComponent(userId)}`;
     if (token) url += `&api_key=${encodeURIComponent(token)}`;
 

@@ -7,25 +7,52 @@
   let isLoading = false;
   let hasMore = true;
   let isMuted = localStorage.getItem('shorts_muted') !== 'false';
-  let isFitCover = localStorage.getItem('shorts_fit_cover') === 'true';
+  let viewportMode = localStorage.getItem('shorts_viewport_mode') || 'full';
+  if (viewportMode !== 'full' && viewportMode !== 'phone') {
+    viewportMode = 'full';
+  }
+  const RATIO_PRESETS = [
+    { id: 'contain', shortLabel: '原比例', name: '原始比例', desc: '保持原画比例完整显示，不裁剪' },
+    { id: 'cover', shortLabel: '铺满', name: '铺满裁剪', desc: '等比放大填满窗口，裁去边缘' },
+    { id: 'fill', shortLabel: '拉伸', name: '拉伸铺满', desc: '强制拉伸填满当前窗口，无黑边' },
+    { id: '16-9', shortLabel: '16:9', name: '16:9 横屏', desc: '强制按 16:9 画面比例显示' },
+    { id: '9-16', shortLabel: '9:16', name: '9:16 竖屏', desc: '强制按 9:16 画面比例显示' },
+    { id: '4-3', shortLabel: '4:3', name: '4:3 经典', desc: '强制按 4:3 画面比例显示' }
+  ];
+  const VIEWPORT_MODES = [
+    { id: 'full', name: '全屏宽屏', desc: '铺满可用屏幕（不压缩）' },
+    { id: 'phone', name: '手机窄屏', desc: '居中 520px 竖屏窗口' }
+  ];
+  let currentRatio = localStorage.getItem('shorts_aspect_ratio');
+  if (!currentRatio) {
+    currentRatio = localStorage.getItem('shorts_fit_cover') === 'true' ? 'cover' : 'contain';
+  }
+  if (!RATIO_PRESETS.some(r => r.id === currentRatio)) {
+    currentRatio = 'contain';
+  }
   let isRandom = localStorage.getItem('shorts_random') !== 'false';
   let isAutoAdvance = localStorage.getItem('shorts_auto_advance') === 'true';
   let userPausedManually = false;
   let autoUnmutePending = false;
+  let feedSeed = Math.floor(Math.random() * 2147483647);
 
   // Quality presets
   const QUALITY_PRESETS = [
-    { id: 'original', name: '原画', desc: 'Direct Play 原生直出', bitrate: 0 },
-    { id: '1080p', name: '1080P', desc: '8 Mbps 超清转码', bitrate: 8000000 },
-    { id: '720p', name: '720P', desc: '3.5 Mbps 高清流畅', bitrate: 3500000 },
-    { id: '480p', name: '480P', desc: '1.2 Mbps 标清省流', bitrate: 1200000 },
-    { id: '360p', name: '360P', desc: '600 Kbps 极速极简', bitrate: 600000 }
+    { id: 'original', name: '原画', desc: 'Direct Play 原生直出', bitrate: 0, shortEdge: 0, longEdge: 0 },
+    { id: '1080p', name: '1080P', desc: '8 Mbps 超清转码', bitrate: 8000000, shortEdge: 1080, longEdge: 1920 },
+    { id: '720p', name: '720P', desc: '3.5 Mbps 高清流畅', bitrate: 3500000, shortEdge: 720, longEdge: 1280 },
+    { id: '480p', name: '480P', desc: '1.2 Mbps 标清省流', bitrate: 1200000, shortEdge: 480, longEdge: 854 },
+    { id: '360p', name: '360P', desc: '600 Kbps 极速极简', bitrate: 600000, shortEdge: 360, longEdge: 640 }
   ];
   let currentQuality = localStorage.getItem('shorts_quality') || 'original';
+  if (!QUALITY_PRESETS.some(q => q.id === currentQuality)) {
+    currentQuality = 'original';
+  }
 
   // Extract query parameters
   const urlParams = new URLSearchParams(window.location.search);
   const folderId = urlParams.get('folderId') || '';
+  let startItemId = urlParams.get('startItemId') || '';
   let token = urlParams.get('token') || urlParams.get('api_key') || '';
   let userId = urlParams.get('userId') || '';
 
@@ -61,6 +88,7 @@
   const videoCurrent = cardCurrent.querySelector('video');
   const videoNext = cardNext.querySelector('video');
 
+  const btnPlaylist = document.getElementById('btn-playlist');
   const topTitle = document.getElementById('top-title');
   const infoTitle = document.getElementById('info-title');
   const infoTags = document.getElementById('info-tags');
@@ -71,6 +99,11 @@
   const autoNextIconWrapper = document.getElementById('autonext-icon-wrapper');
   const btnMute = document.getElementById('btn-mute');
   const btnFit = document.getElementById('btn-fit');
+  const ratioLabel = document.getElementById('ratio-label');
+  const ratioModal = document.getElementById('ratio-modal');
+  const viewportModeOptionsEl = document.getElementById('viewport-mode-options');
+  const ratioOptionsEl = document.getElementById('ratio-options');
+  const btnCloseRatio = document.getElementById('btn-close-ratio');
   const btnLike = document.getElementById('btn-like');
   const likeLabel = document.getElementById('like-label');
   const btnQuality = document.getElementById('btn-quality');
@@ -78,6 +111,11 @@
   const qualityModal = document.getElementById('quality-modal');
   const qualityOptionsEl = document.getElementById('quality-options');
   const btnCloseQuality = document.getElementById('btn-close-quality');
+  const playlistModal = document.getElementById('playlist-modal');
+  const playlistSearch = document.getElementById('playlist-search');
+  const playlistItemsEl = document.getElementById('playlist-items');
+  const playlistCount = document.getElementById('playlist-count');
+  const btnClosePlaylist = document.getElementById('btn-close-playlist');
 
   const centerIndicator = document.getElementById('center-indicator');
   const spinner = document.getElementById('spinner');
@@ -92,12 +130,25 @@
   const likedItems = new Set(JSON.parse(localStorage.getItem('shorts_likes') || '[]'));
 
   // ==========================================
-  // 1. Asynchronous Idle Preloader & Blob Pool
+  // 1. Asynchronous Idle Preloader, Blob Pool & Stream/HLS Playback
   // ==========================================
   const MAX_BLOB_CACHE = 4;
   const blobCache = new Map(); // itemId -> { blobUrl, size, timestamp }
   let currentPreloadAbortCtrl = null;
   let preloadIdleTimer = null;
+  let hlsCurrent = null;
+  let activePlaySessionId = '';
+  let pendingSeekHandler = null;
+  const DEVICE_ID = 'shorts-web';
+
+  function buildAuthHeaders() {
+    const headers = {};
+    if (token) {
+      headers['X-Emby-Token'] = token;
+      headers['Authorization'] = `MediaBrowser Client="Jellyfin Shorts", Device="Web", DeviceId="${DEVICE_ID}", Version="1.0.0", Token="${token}"`;
+    }
+    return headers;
+  }
 
   function clearBlobCache() {
     if (currentPreloadAbortCtrl) {
@@ -127,8 +178,9 @@
     }
   }
 
-  // Preloads the single next video only while current video is playing smoothly
+  // Preloads the single next video only in Original (Direct Play) mode
   function preloadNextVideoQuietly() {
+    if (currentQuality !== 'original') return;
     const nextIdx = currentIndex + 1;
     if (nextIdx >= videos.length) return;
 
@@ -142,13 +194,10 @@
 
     const abortCtrl = new AbortController();
     currentPreloadAbortCtrl = abortCtrl;
-    const streamUrl = buildStreamUrl(itemId);
-
-    const headers = {};
-    if (token) headers['X-Emby-Token'] = token;
+    const streamUrl = buildDirectStreamUrl(item);
 
     fetch(streamUrl, {
-      headers,
+      headers: buildAuthHeaders(),
       signal: abortCtrl.signal,
       priority: 'low'
     })
@@ -157,75 +206,298 @@
         return res.blob();
       })
       .then(blob => {
+        if (abortCtrl.signal.aborted || currentPreloadAbortCtrl !== abortCtrl) return;
         const blobUrl = URL.createObjectURL(blob);
         blobCache.set(itemId, { blobUrl, size: blob.size, timestamp: Date.now() });
         pruneBlobCache();
 
         // If next video card is standing by, update it to use blobUrl
-        if (currentIndex + 1 === nextIdx && videoNext.dataset.src) {
+        if (currentIndex + 1 === nextIdx && videoNext.dataset.src && currentQuality === 'original') {
           videoNext.dataset.src = blobUrl;
           videoNext.src = blobUrl;
         }
 
         currentPreloadAbortCtrl = null;
       })
-      .catch(err => {
-        currentPreloadAbortCtrl = null;
+      .catch(() => {
+        if (currentPreloadAbortCtrl === abortCtrl) {
+          currentPreloadAbortCtrl = null;
+        }
       });
   }
 
-  function resolveVideoSource(itemId) {
+  function resolveDirectSource(item) {
+    const itemId = item.id || item.Id;
     const entry = blobCache.get(itemId);
     if (entry && entry.blobUrl) {
       return entry.blobUrl;
     }
-    return buildStreamUrl(itemId);
+    return buildDirectStreamUrl(item);
   }
 
-  function buildStreamUrl(itemId) {
+  function getMediaSourceId(item) {
+    const itemId = item.id || item.Id || '';
+    return item.mediaSourceId || item.MediaSourceId || itemId.replace(/-/g, '');
+  }
+
+  function getResolutionBounds(item, preset) {
+    const w = item.width || item.Width || 0;
+    const h = item.height || item.Height || 0;
+    if (h > w && w > 0) {
+      return { maxWidth: preset.shortEdge, maxHeight: preset.longEdge };
+    }
+    return { maxWidth: preset.longEdge, maxHeight: preset.shortEdge };
+  }
+
+  function buildDirectStreamUrl(item) {
+    const itemId = item.id || item.Id;
+    const msId = getMediaSourceId(item);
+    let url = `/Videos/${itemId}/stream?static=true&mediaSourceId=${encodeURIComponent(msId)}`;
+    if (token) url += `&api_key=${encodeURIComponent(token)}`;
+    return url;
+  }
+
+  function buildTranscodeParams(item, preset, playSessionId) {
+    const msId = getMediaSourceId(item);
+    const { maxWidth, maxHeight } = getResolutionBounds(item, preset);
+    const params = new URLSearchParams({
+      mediaSourceId: msId,
+      deviceId: DEVICE_ID,
+      playSessionId: playSessionId,
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+      videoBitRate: String(preset.bitrate),
+      audioBitRate: '128000',
+      maxAudioChannels: '2',
+      maxWidth: String(maxWidth),
+      maxHeight: String(maxHeight),
+      allowVideoStreamCopy: 'false',
+      enableAutoStreamCopy: 'false',
+      transcodeReasons: 'ContainerBitrateExceedsLimit'
+    });
+    if (token) params.set('api_key', token);
+    return params;
+  }
+
+  function buildHlsUrl(item, preset, playSessionId) {
+    const itemId = item.id || item.Id;
+    const params = buildTranscodeParams(item, preset, playSessionId);
+    params.set('segmentContainer', 'ts');
+    params.set('minSegments', '1');
+    params.set('segmentLength', '3');
+    params.set('breakOnNonKeyFrames', 'true');
+    return `/Videos/${itemId}/master.m3u8?${params.toString()}`;
+  }
+
+  function buildFallbackTranscodeUrl(item, preset, playSessionId, seekTime = 0) {
+    const itemId = item.id || item.Id;
+    const params = buildTranscodeParams(item, preset, playSessionId);
+    params.set('static', 'false');
+    if (seekTime > 0.25) {
+      params.set('startTimeTicks', String(Math.floor(seekTime * 10000000)));
+    }
+    return `/Videos/${itemId}/stream.mp4?${params.toString()}`;
+  }
+
+  function stopActiveEncoding(sessionId) {
+    if (!sessionId || !token) return;
+    const url = `/Videos/ActiveEncodings?deviceId=${encodeURIComponent(DEVICE_ID)}&playSessionId=${encodeURIComponent(sessionId)}&api_key=${encodeURIComponent(token)}`;
+    fetch(url, {
+      method: 'DELETE',
+      headers: buildAuthHeaders(),
+      keepalive: true
+    }).catch(() => {});
+  }
+
+  function teardownCurrentPlayback() {
+    if (pendingSeekHandler) {
+      videoCurrent.removeEventListener('loadedmetadata', pendingSeekHandler);
+      pendingSeekHandler = null;
+    }
+    if (hlsCurrent) {
+      try {
+        hlsCurrent.destroy();
+      } catch (e) {}
+      hlsCurrent = null;
+    }
+    if (activePlaySessionId) {
+      const oldSessionId = activePlaySessionId;
+      activePlaySessionId = '';
+      stopActiveEncoding(oldSessionId);
+    }
+  }
+
+  function applySeekOnceReady(seekTime) {
+    if (!seekTime || seekTime <= 0.25) return;
+    pendingSeekHandler = () => {
+      pendingSeekHandler = null;
+      const dur = videoCurrent.duration;
+      if (isFinite(dur) && dur > 0) {
+        videoCurrent.currentTime = Math.min(seekTime, Math.max(0, dur - 0.5));
+      } else {
+        videoCurrent.currentTime = seekTime;
+      }
+    };
+    videoCurrent.addEventListener('loadedmetadata', pendingSeekHandler, { once: true });
+  }
+
+  function loadCurrentVideoSource(item, seekTime = 0, forceReload = false) {
+    const hadHls = Boolean(hlsCurrent);
+
     if (currentQuality === 'original') {
-      let url = `/Videos/${itemId}/stream?static=true`;
-      if (token) url += `&api_key=${encodeURIComponent(token)}`;
-      return url;
+      const targetSrc = resolveDirectSource(item);
+      if (!forceReload && !hadHls && videoCurrent.dataset.src === targetSrc) {
+        playCurrentVideo();
+        return;
+      }
+      teardownCurrentPlayback();
+      if (hadHls) {
+        videoCurrent.removeAttribute('src');
+        videoCurrent.load();
+      }
+      applySeekOnceReady(seekTime);
+      videoCurrent.dataset.src = targetSrc;
+      videoCurrent.src = targetSrc;
+      playCurrentVideo();
+      return;
     }
 
     const preset = QUALITY_PRESETS.find(q => q.id === currentQuality) || QUALITY_PRESETS[0];
-    let url = `/Videos/${itemId}/stream.mp4?static=false&videoBitRate=${preset.bitrate}&maxStreamingBitrate=${preset.bitrate}&audioBitRate=128000`;
-    if (token) url += `&api_key=${encodeURIComponent(token)}`;
-    return url;
+    teardownCurrentPlayback();
+    videoCurrent.removeAttribute('src');
+    videoCurrent.load();
+    spinner.classList.add('active');
+
+    const playSessionId = `shorts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    activePlaySessionId = playSessionId;
+
+    const canUseHlsJs = Boolean(window.Hls && window.Hls.isSupported());
+    const canUseNativeHls = Boolean(videoCurrent.canPlayType && videoCurrent.canPlayType('application/vnd.apple.mpegurl'));
+
+    if (token && canUseHlsJs) {
+      const hlsUrl = buildHlsUrl(item, preset, playSessionId);
+      const hls = new window.Hls({
+        startPosition: seekTime > 0.25 ? seekTime : -1,
+        enableWorker: true,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 40,
+        xhrSetup: function (xhr) {
+          const authHeaders = buildAuthHeaders();
+          Object.keys(authHeaders).forEach(k => xhr.setRequestHeader(k, authHeaders[k]));
+        }
+      });
+
+      hlsCurrent = hls;
+      videoCurrent.dataset.src = hlsUrl;
+
+      let retriedNetwork = false;
+      let recoveredMedia = false;
+
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        if (!userPausedManually) {
+          playCurrentVideo();
+        }
+      });
+
+      hls.on(window.Hls.Events.ERROR, (event, data) => {
+        if (!data || !data.fatal) return;
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && !retriedNetwork) {
+          retriedNetwork = true;
+          hls.startLoad();
+          return;
+        }
+        if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
+          recoveredMedia = true;
+          hls.recoverMediaError();
+          return;
+        }
+        console.error('[Shorts] Fatal HLS error:', data);
+        spinner.classList.remove('active');
+        if (hlsCurrent === hls) {
+          const fallbackSeek = videoCurrent.currentTime || seekTime || 0;
+          teardownCurrentPlayback();
+          const directUrl = resolveDirectSource(item);
+          videoCurrent.removeAttribute('src');
+          videoCurrent.load();
+          applySeekOnceReady(fallbackSeek);
+          videoCurrent.dataset.src = directUrl;
+          videoCurrent.src = directUrl;
+          flashCenterNotice('转码失败，已自动回退原画');
+          if (!userPausedManually) {
+            playCurrentVideo();
+          }
+        } else {
+          try { hls.destroy(); } catch (e) {}
+          stopActiveEncoding(playSessionId);
+        }
+      });
+
+      hls.loadSource(hlsUrl);
+      hls.attachMedia(videoCurrent);
+      return;
+    }
+
+    if (token && canUseNativeHls) {
+      const hlsUrl = buildHlsUrl(item, preset, playSessionId);
+      applySeekOnceReady(seekTime);
+      videoCurrent.dataset.src = hlsUrl;
+      videoCurrent.src = hlsUrl;
+      playCurrentVideo();
+      return;
+    }
+
+    const fallbackUrl = buildFallbackTranscodeUrl(item, preset, playSessionId, seekTime);
+    videoCurrent.dataset.src = fallbackUrl;
+    videoCurrent.src = fallbackUrl;
+    playCurrentVideo();
   }
 
   // ==========================================
   // 2. Feed Loader & Rendering
   // ==========================================
+  let feedAbortCtrl = null;
+  let feedRequestSeq = 0;
+
   function fetchFeed(initial = false) {
-    if (isLoading || (!hasMore && !initial)) return;
+    if (initial) {
+      if (feedAbortCtrl) {
+        feedAbortCtrl.abort();
+        feedAbortCtrl = null;
+      }
+    } else if (isLoading || !hasMore) {
+      return;
+    }
+
     isLoading = true;
-    if (initial) spinner.classList.add('active');
+    const mySeq = ++feedRequestSeq;
+    const abortCtrl = new AbortController();
+    feedAbortCtrl = abortCtrl;
+    const reqSeed = initial ? Math.floor(Math.random() * 2147483647) : feedSeed;
+    if (initial) {
+      spinner.classList.add('active');
+    }
 
     const startIndex = initial ? 0 : videos.length;
-    let url = `/Shorts/Feed?startIndex=${startIndex}&limit=20&random=${isRandom}`;
+    let url = `/Shorts/Feed?startIndex=${startIndex}&limit=20&random=${isRandom}&seed=${reqSeed}`;
     if (folderId) url += `&folderId=${encodeURIComponent(folderId)}`;
+    if (startItemId) url += `&startItemId=${encodeURIComponent(startItemId)}`;
     if (userId) url += `&userId=${encodeURIComponent(userId)}`;
     if (token) url += `&api_key=${encodeURIComponent(token)}`;
 
-    const headers = {};
-    if (token) {
-      headers['X-Emby-Token'] = token;
-      headers['Authorization'] = `MediaBrowser Client="Jellyfin Shorts", Device="Web", DeviceId="shorts-web", Version="1.0.0", Token="${token}"`;
-    }
-
-    fetch(url, { headers })
+    fetch(url, { headers: buildAuthHeaders(), signal: abortCtrl.signal })
       .then(r => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
       .then(res => {
+        if (mySeq !== feedRequestSeq) return;
         const items = res.items || res.Items || [];
         if (initial) {
+          feedSeed = reqSeed;
           videos = items;
           currentIndex = 0;
           if (videos.length === 0) {
+            teardownCurrentPlayback();
             emptyMessage.style.display = 'block';
             emptyMessage.textContent = '当前文件夹暂无短视频内容';
           } else {
@@ -239,6 +511,8 @@
         hasMore = (res.totalRecordCount || res.TotalRecordCount || 0) > videos.length;
       })
       .catch(err => {
+        if (err && err.name === 'AbortError') return;
+        if (mySeq !== feedRequestSeq) return;
         console.error('Fetch feed error:', err);
         if (initial && videos.length === 0) {
           emptyMessage.style.display = 'block';
@@ -246,6 +520,8 @@
         }
       })
       .finally(() => {
+        if (mySeq !== feedRequestSeq) return;
+        feedAbortCtrl = null;
         isLoading = false;
         spinner.classList.remove('active');
       });
@@ -299,6 +575,7 @@
             updateMuteState();
           })
           .catch(err => {
+            if (err && err.name === 'AbortError') return;
             console.warn('[Shorts] Unmuted autoplay blocked by browser policy, falling back to muted autoplay:', err);
             // Fallback immediately to muted playback so it ALWAYS starts automatically!
             videoCurrent.muted = true;
@@ -368,39 +645,41 @@
     }
 
     // Set Current Video (gets 100% priority)
-    const currentSrc = resolveVideoSource(itemId);
-    if (videoCurrent.dataset.src !== currentSrc) {
-      videoCurrent.dataset.src = currentSrc;
-      videoCurrent.src = currentSrc;
-    }
     userPausedManually = false;
-    playCurrentVideo();
+    loadCurrentVideoSource(item, 0);
 
-    // Set Previous Video (no eager download)
-    if (currentIndex > 0) {
-      const prevItem = videos[currentIndex - 1];
-      const prevSrc = resolveVideoSource(prevItem.id || prevItem.Id);
-      if (videoPrev.dataset.src !== prevSrc) {
-        videoPrev.dataset.src = prevSrc;
-        videoPrev.src = prevSrc;
-        videoPrev.preload = 'none';
+    // Standby prev/next cards only set static URLs in Original mode
+    // (Native <video> on Chrome/Firefox cannot decode .m3u8 without hls.js)
+    if (currentQuality === 'original') {
+      if (currentIndex > 0) {
+        const prevItem = videos[currentIndex - 1];
+        const prevSrc = resolveDirectSource(prevItem);
+        if (videoPrev.dataset.src !== prevSrc) {
+          videoPrev.dataset.src = prevSrc;
+          videoPrev.src = prevSrc;
+          videoPrev.preload = 'none';
+        }
+      } else {
+        videoPrev.removeAttribute('src');
+        videoPrev.dataset.src = '';
+      }
+
+      if (currentIndex + 1 < videos.length) {
+        const nextItem = videos[currentIndex + 1];
+        const nextSrc = resolveDirectSource(nextItem);
+        if (videoNext.dataset.src !== nextSrc) {
+          videoNext.dataset.src = nextSrc;
+          videoNext.src = nextSrc;
+          videoNext.preload = 'none';
+        }
+      } else {
+        videoNext.removeAttribute('src');
+        videoNext.dataset.src = '';
       }
     } else {
-      videoPrev.src = '';
+      videoPrev.removeAttribute('src');
       videoPrev.dataset.src = '';
-    }
-
-    // Set Next Video (keep preload="none" so it doesn't contend for initial bandwidth!)
-    if (currentIndex + 1 < videos.length) {
-      const nextItem = videos[currentIndex + 1];
-      const nextSrc = resolveVideoSource(nextItem.id || nextItem.Id);
-      if (videoNext.dataset.src !== nextSrc) {
-        videoNext.dataset.src = nextSrc;
-        videoNext.src = nextSrc;
-        videoNext.preload = 'none';
-      }
-    } else {
-      videoNext.src = '';
+      videoNext.removeAttribute('src');
       videoNext.dataset.src = '';
     }
 
@@ -414,6 +693,7 @@
 
   // Once current video is playing smoothly, schedule quiet background preload for next video
   videoCurrent.addEventListener('playing', () => {
+    spinner.classList.remove('active');
     scheduleIdleHide();
     clearTimeout(preloadIdleTimer);
     preloadIdleTimer = setTimeout(() => {
@@ -423,10 +703,31 @@
     }, 1200);
   });
 
+  videoCurrent.addEventListener('waiting', () => {
+    if (!videoCurrent.paused && videoCurrent.dataset.src) {
+      spinner.classList.add('active');
+    }
+  });
+
+  videoCurrent.addEventListener('loadeddata', () => {
+    spinner.classList.remove('active');
+  });
+
   videoCurrent.addEventListener('canplay', () => {
+    spinner.classList.remove('active');
     if (videoCurrent.paused && !userPausedManually) {
       playCurrentVideo();
     }
+  });
+
+  videoCurrent.addEventListener('error', () => {
+    if (!videoCurrent.getAttribute('src') && !hlsCurrent) return;
+    spinner.classList.remove('active');
+    console.warn('[Shorts] Video playback error:', videoCurrent.error);
+    if (activePlaySessionId && !hlsCurrent) {
+      teardownCurrentPlayback();
+    }
+    flashCenterNotice('视频加载失败，可尝试切换画质');
   });
 
   // When current video ends, automatically advance to next if auto-advance mode is on
@@ -483,17 +784,23 @@
   // ==========================================
   let idleTimer = null;
   let isQualityModalOpen = false;
+  let isPlaylistModalOpen = false;
+  let isRatioModalOpen = false;
+
+  function isAnyModalOpen() {
+    return isQualityModalOpen || isPlaylistModalOpen || isRatioModalOpen;
+  }
 
   function wakeControls() {
     clearTimeout(idleTimer);
     container.classList.remove('idle-hidden');
 
-    if (videoCurrent.paused || isQualityModalOpen) {
+    if (videoCurrent.paused || isAnyModalOpen()) {
       return;
     }
 
     idleTimer = setTimeout(() => {
-      if (!videoCurrent.paused && !isQualityModalOpen) {
+      if (!videoCurrent.paused && !isAnyModalOpen()) {
         container.classList.add('idle-hidden');
       }
     }, 2500);
@@ -502,7 +809,7 @@
   function scheduleIdleHide() {
     clearTimeout(idleTimer);
 
-    if (videoCurrent.paused || isQualityModalOpen) {
+    if (videoCurrent.paused || isAnyModalOpen()) {
       return;
     }
 
@@ -513,7 +820,7 @@
     }
 
     idleTimer = setTimeout(() => {
-      if (!videoCurrent.paused && !isQualityModalOpen) {
+      if (!videoCurrent.paused && !isAnyModalOpen()) {
         container.classList.add('idle-hidden');
       }
     }, 2500);
@@ -580,6 +887,8 @@
     localStorage.setItem('shorts_random', isRandom);
     updateRandomButton();
     flashCenterNotice(isRandom ? '已开启随机流' : '已切换为顺序播放');
+    const currentItem = videos[currentIndex];
+    startItemId = currentItem ? (currentItem.id || currentItem.Id) : startItemId;
     clearBlobCache();
     fetchFeed(true);
   });
@@ -671,19 +980,16 @@
 
     if (videos.length && currentIndex < videos.length) {
       const item = videos[currentIndex];
-      const itemId = item.id || item.Id;
-      const prevTime = videoCurrent.currentTime;
-      const wasPlaying = !videoCurrent.paused;
+      const prevTime = videoCurrent.currentTime || 0;
 
-      const newSrc = buildStreamUrl(itemId);
-      videoCurrent.dataset.src = newSrc;
-      videoCurrent.src = newSrc;
-      videoCurrent.currentTime = prevTime;
+      // Clear standby previews so they reload/clear consistently with new quality
+      videoPrev.removeAttribute('src');
+      videoPrev.dataset.src = '';
+      videoNext.removeAttribute('src');
+      videoNext.dataset.src = '';
 
-      if (wasPlaying) {
-        userPausedManually = false;
-        playCurrentVideo();
-      }
+      userPausedManually = false;
+      loadCurrentVideoSource(item, prevTime, true);
     }
   }
 
@@ -691,6 +997,164 @@
   btnCloseQuality.addEventListener('click', closeQualityModal);
   qualityModal.addEventListener('click', (e) => {
     if (e.target === qualityModal) closeQualityModal();
+  });
+
+  // ==========================================
+  // 5.5 Playlist / Starting Video Picker
+  // ==========================================
+  let playlistSearchTimer = null;
+  let playlistAbortCtrl = null;
+  let playlistItemsCache = [];
+  let playlistTotalCount = 0;
+  let playlistLoading = false;
+  let playlistCurrentQuery = '';
+
+  function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text || '';
+    return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function renderPlaylistItems(items, totalCount) {
+    playlistCount.textContent = totalCount > 0 ? `(${totalCount})` : '';
+    if (!items.length) {
+      playlistItemsEl.innerHTML = '<div class="playlist-empty">没有找到匹配的视频</div>';
+      return;
+    }
+
+    const activeItem = videos[currentIndex];
+    const activeId = activeItem ? (activeItem.id || activeItem.Id) : '';
+
+    const rowsHtml = items.map((it, idx) => {
+      const id = it.id || it.Id;
+      const name = it.name || it.Name || '未命名视频';
+      const parentName = it.parentName || it.ParentName || '';
+      const dur = formatDuration(it.durationSeconds || it.DurationSeconds || 0);
+      const isActive = id === activeId;
+      const metaParts = [];
+      if (isActive) metaParts.push('播放中');
+      if (parentName && !folderId) metaParts.push(parentName);
+      metaParts.push(dur);
+      return `
+        <div class="playlist-item ${isActive ? 'active' : ''}" data-id="${escapeHtml(id)}" data-name="${escapeHtml(name)}">
+          <span class="playlist-item-name">${idx + 1}. ${escapeHtml(name)}</span>
+          <span class="playlist-item-meta">${escapeHtml(metaParts.join(' · '))}</span>
+        </div>
+      `;
+    }).join('');
+
+    const hasMorePlaylist = items.length < totalCount;
+    const footerHtml = hasMorePlaylist
+      ? `<div id="playlist-load-more" class="playlist-empty" style="cursor:pointer;padding:12px 0;">还有 ${totalCount - items.length} 个视频，向下滚动或点击加载更多</div>`
+      : '';
+
+    playlistItemsEl.innerHTML = rowsHtml + footerHtml;
+
+    playlistItemsEl.querySelectorAll('.playlist-item').forEach(el => {
+      el.addEventListener('click', () => {
+        const pickedId = el.dataset.id;
+        const pickedName = el.dataset.name;
+        closePlaylistModal();
+        if (!pickedId) return;
+
+        startItemId = pickedId;
+        clearBlobCache();
+        flashCenterNotice(`从「${pickedName.slice(0, 14)}${pickedName.length > 14 ? '...' : ''}」开始`);
+        fetchFeed(true);
+      });
+    });
+
+    const loadMoreEl = document.getElementById('playlist-load-more');
+    if (loadMoreEl) {
+      loadMoreEl.addEventListener('click', () => {
+        loadPlaylistItems(playlistCurrentQuery, true);
+      });
+    }
+  }
+
+  function loadPlaylistItems(queryText = '', append = false) {
+    if (append) {
+      if (playlistLoading || playlistItemsCache.length >= playlistTotalCount) return;
+    } else {
+      if (playlistAbortCtrl) {
+        playlistAbortCtrl.abort();
+        playlistAbortCtrl = null;
+      }
+      playlistCurrentQuery = queryText;
+      playlistItemsCache = [];
+      playlistTotalCount = 0;
+      playlistItemsEl.innerHTML = '<div class="playlist-empty">加载中...</div>';
+    }
+
+    playlistLoading = true;
+    const abortCtrl = new AbortController();
+    playlistAbortCtrl = abortCtrl;
+    const startIdx = append ? playlistItemsCache.length : 0;
+
+    let url = `/Shorts/Items?startIndex=${startIdx}&limit=200`;
+    if (folderId) url += `&folderId=${encodeURIComponent(folderId)}`;
+    if (userId) url += `&userId=${encodeURIComponent(userId)}`;
+    if (playlistCurrentQuery) url += `&q=${encodeURIComponent(playlistCurrentQuery)}`;
+    if (token) url += `&api_key=${encodeURIComponent(token)}`;
+
+    fetch(url, { headers: buildAuthHeaders(), signal: abortCtrl.signal })
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
+      .then(res => {
+        if (playlistAbortCtrl !== abortCtrl) return;
+        const items = res.items || res.Items || [];
+        playlistTotalCount = res.totalRecordCount || res.TotalRecordCount || items.length;
+        playlistItemsCache = append ? playlistItemsCache.concat(items) : items;
+        renderPlaylistItems(playlistItemsCache, playlistTotalCount);
+      })
+      .catch(err => {
+        if (err && err.name === 'AbortError') return;
+        if (playlistAbortCtrl !== abortCtrl) return;
+        console.error('[Shorts] Load playlist items error:', err);
+        if (!append) {
+          playlistItemsEl.innerHTML = '<div class="playlist-empty">列表加载失败</div>';
+        }
+      })
+      .finally(() => {
+        if (playlistAbortCtrl === abortCtrl) {
+          playlistAbortCtrl = null;
+          playlistLoading = false;
+        }
+      });
+  }
+
+  playlistItemsEl.addEventListener('scroll', () => {
+    if (playlistLoading || playlistItemsCache.length >= playlistTotalCount) return;
+    if (playlistItemsEl.scrollTop + playlistItemsEl.clientHeight >= playlistItemsEl.scrollHeight - 80) {
+      loadPlaylistItems(playlistCurrentQuery, true);
+    }
+  }, { passive: true });
+
+  function openPlaylistModal() {
+    isPlaylistModalOpen = true;
+    playlistModal.classList.add('active');
+    wakeControls();
+    loadPlaylistItems(playlistSearch.value.trim());
+  }
+
+  function closePlaylistModal() {
+    isPlaylistModalOpen = false;
+    playlistModal.classList.remove('active');
+    scheduleIdleHide();
+  }
+
+  btnPlaylist.addEventListener('click', openPlaylistModal);
+  btnClosePlaylist.addEventListener('click', closePlaylistModal);
+  playlistModal.addEventListener('click', (e) => {
+    if (e.target === playlistModal) closePlaylistModal();
+  });
+  playlistSearch.addEventListener('input', () => {
+    clearTimeout(playlistSearchTimer);
+    playlistSearchTimer = setTimeout(() => {
+      loadPlaylistItems(playlistSearch.value.trim());
+    }, 220);
   });
 
   // ==========================================
@@ -723,7 +1187,11 @@
   }
 
   function flashCenterNotice(text) {
-    centerIndicator.innerHTML = `<span style="font-size:13px;padding:6px 14px;color:#fff;white-space:nowrap">${text}</span>`;
+    centerIndicator.textContent = '';
+    const span = document.createElement('span');
+    span.style.cssText = 'font-size:13px;padding:6px 14px;color:#fff;white-space:nowrap';
+    span.textContent = text;
+    centerIndicator.appendChild(span);
     centerIndicator.classList.add('visible');
     setTimeout(() => {
       centerIndicator.classList.remove('visible');
@@ -770,8 +1238,14 @@
   let lastTapTime = 0;
   let tapTimer = null;
 
-  // Unconditionally block document-level elastic rubber-banding on mobile browsers
+  function isScrollableModalTarget(target) {
+    return Boolean(target && target.closest('.playlist-list, .ratio-sheet'));
+  }
+
+  // Unconditionally block document-level elastic rubber-banding on mobile browsers,
+  // except inside scrollable modal lists
   document.addEventListener('touchmove', (e) => {
+    if (isScrollableModalTarget(e.target)) return;
     if (e.cancelable) {
       e.preventDefault();
     }
@@ -779,7 +1253,7 @@
 
   window.addEventListener('touchstart', (e) => {
     // Exclude touches on interactive buttons, progress bar, or modal sheet
-    if (e.target.closest('button, .action-item, .progress-container, .modal-backdrop')) {
+    if (e.target.closest('button, input, .action-item, .progress-container, .modal-backdrop')) {
       touchActive = false;
       return;
     }
@@ -795,6 +1269,7 @@
   }, { passive: true });
 
   window.addEventListener('touchmove', (e) => {
+    if (isScrollableModalTarget(e.target)) return;
     if (e.cancelable) {
       e.preventDefault();
     }
@@ -889,7 +1364,7 @@
   // Mouse Wheel Gesture (throttled)
   let lastWheelTime = 0;
   window.addEventListener('wheel', (e) => {
-    if (isQualityModalOpen) return;
+    if (isAnyModalOpen()) return;
     const now = Date.now();
     if (now - lastWheelTime < 500) return;
     if (Math.abs(e.deltaY) > 35) {
@@ -902,10 +1377,17 @@
     }
   }, { passive: true });
 
+  function closeActiveModal() {
+    if (isQualityModalOpen) { closeQualityModal(); return true; }
+    if (isPlaylistModalOpen) { closePlaylistModal(); return true; }
+    if (isRatioModalOpen) { closeRatioModal(); return true; }
+    return false;
+  }
+
   // Keyboard navigation
   window.addEventListener('keydown', (e) => {
-    if (isQualityModalOpen) {
-      if (e.key === 'Escape') closeQualityModal();
+    if (isAnyModalOpen()) {
+      if (e.key === 'Escape') closeActiveModal();
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'j') {
@@ -967,26 +1449,123 @@
 
   btnMute.addEventListener('click', toggleMute);
 
-  function updateFitState() {
+  const FORCED_RATIO_MAP = { '16-9': 16 / 9, '9-16': 9 / 16, '4-3': 4 / 3 };
+  const supportsContainerQuery = Boolean(window.CSS && CSS.supports && CSS.supports('width', '1cqw'));
+
+  function applyDisplayLayout() {
+    if (viewportMode === 'phone') {
+      container.classList.add('viewport-phone');
+    } else {
+      container.classList.remove('viewport-phone');
+    }
+
+    const ratioClasses = ['fit-cover', 'ratio-cover', 'ratio-fill', 'ratio-16-9', 'ratio-9-16', 'ratio-4-3'];
+    const forcedRatio = FORCED_RATIO_MAP[currentRatio];
+    const cw = container.clientWidth || window.innerWidth;
+    const ch = container.clientHeight || window.innerHeight;
+
     [cardPrev, cardCurrent, cardNext].forEach(card => {
-      if (isFitCover) {
-        card.classList.add('fit-cover');
-      } else {
-        card.classList.remove('fit-cover');
+      card.classList.remove(...ratioClasses);
+      if (currentRatio !== 'contain') {
+        card.classList.add(`ratio-${currentRatio}`);
       }
+      const videoEl = card.querySelector('video');
+      if (videoEl) {
+        if (forcedRatio && !supportsContainerQuery && cw > 0 && ch > 0) {
+          const w = Math.min(cw, ch * forcedRatio);
+          const h = Math.min(ch, cw / forcedRatio);
+          videoEl.style.width = `${Math.round(w)}px`;
+          videoEl.style.height = `${Math.round(h)}px`;
+        } else {
+          videoEl.style.width = '';
+          videoEl.style.height = '';
+        }
+      }
+    });
+
+    const ratioPreset = RATIO_PRESETS.find(r => r.id === currentRatio) || RATIO_PRESETS[0];
+    ratioLabel.textContent = ratioPreset.shortLabel;
+  }
+
+  window.addEventListener('resize', () => {
+    if (!supportsContainerQuery && FORCED_RATIO_MAP[currentRatio]) {
+      applyDisplayLayout();
+    }
+  });
+
+  function updateRatioModalUI() {
+    viewportModeOptionsEl.innerHTML = VIEWPORT_MODES.map(m => `
+      <div class="viewport-pill ${m.id === viewportMode ? 'selected' : ''}" data-mode="${m.id}">
+        <span class="viewport-pill-title">${m.name}</span>
+        <span class="viewport-pill-desc">${m.desc}</span>
+      </div>
+    `).join('');
+
+    viewportModeOptionsEl.querySelectorAll('.viewport-pill').forEach(el => {
+      el.addEventListener('click', () => {
+        const mode = el.dataset.mode;
+        if (mode !== viewportMode) {
+          viewportMode = mode;
+          localStorage.setItem('shorts_viewport_mode', viewportMode);
+          applyDisplayLayout();
+          updateRatioModalUI();
+          const mObj = VIEWPORT_MODES.find(m => m.id === viewportMode);
+          flashCenterNotice(`视口: ${mObj ? mObj.name : viewportMode}`);
+        }
+      });
+    });
+
+    ratioOptionsEl.innerHTML = RATIO_PRESETS.map(r => `
+      <div class="quality-option-item ${r.id === currentRatio ? 'selected' : ''}" data-ratio="${r.id}">
+        <div>
+          <span class="quality-name">${r.name}</span>
+          <span class="quality-desc">${r.desc}</span>
+        </div>
+        <div class="quality-check">✓</div>
+      </div>
+    `).join('');
+
+    ratioOptionsEl.querySelectorAll('.quality-option-item').forEach(el => {
+      el.addEventListener('click', () => {
+        const ratioId = el.dataset.ratio;
+        if (ratioId !== currentRatio) {
+          currentRatio = ratioId;
+          localStorage.setItem('shorts_aspect_ratio', currentRatio);
+          localStorage.setItem('shorts_fit_cover', String(currentRatio === 'cover'));
+          applyDisplayLayout();
+          updateRatioModalUI();
+          const rObj = RATIO_PRESETS.find(r => r.id === currentRatio);
+          flashCenterNotice(`画面比例: ${rObj ? rObj.name : currentRatio}`);
+        }
+        closeRatioModal();
+      });
     });
   }
 
-  btnFit.addEventListener('click', () => {
-    isFitCover = !isFitCover;
-    localStorage.setItem('shorts_fit_cover', isFitCover);
-    updateFitState();
-    flashCenterNotice(isFitCover ? '画面铺满' : '自适应比例');
+  function openRatioModal() {
+    isRatioModalOpen = true;
+    updateRatioModalUI();
+    ratioModal.classList.add('active');
+    wakeControls();
+  }
+
+  function closeRatioModal() {
+    isRatioModalOpen = false;
+    ratioModal.classList.remove('active');
+    scheduleIdleHide();
+  }
+
+  btnFit.addEventListener('click', openRatioModal);
+  btnCloseRatio.addEventListener('click', closeRatioModal);
+  ratioModal.addEventListener('click', (e) => {
+    if (e.target === ratioModal) closeRatioModal();
   });
 
   btnLike.addEventListener('click', toggleLike);
 
   function closeShorts() {
+    clearBlobCache();
+    teardownCurrentPlayback();
     if (window.parent && window.parent !== window && window.parent.closeShortsModal) {
       window.parent.closeShortsModal();
     } else if (window.history.length > 1) {
@@ -996,13 +1575,17 @@
     }
   }
 
+  window.addEventListener('pagehide', () => {
+    teardownCurrentPlayback();
+  });
+
   btnClose.addEventListener('click', closeShorts);
 
   // Initialize
   videoCurrent.defaultMuted = isMuted;
   videoCurrent.muted = isMuted;
   updateMuteState();
-  updateFitState();
+  applyDisplayLayout();
   updateRandomButton();
   updateAutoNextButton();
   updateQualityUI();

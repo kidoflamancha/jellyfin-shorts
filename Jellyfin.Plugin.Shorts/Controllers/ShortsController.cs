@@ -59,7 +59,9 @@ public class ShortsController : ControllerBase
         [FromQuery] int? limit,
         [FromQuery] int? startIndex,
         [FromQuery] bool? random,
-        [FromQuery] int? maxDurationMinutes)
+        [FromQuery] int? maxDurationMinutes,
+        [FromQuery] Guid? startItemId,
+        [FromQuery] int? seed)
     {
         User? user = GetCurrentUser(userId);
 
@@ -70,6 +72,36 @@ public class ShortsController : ControllerBase
             limit,
             startIndex,
             random,
+            maxDurationMinutes,
+            startItemId,
+            seed);
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Lightweight items list for picking a starting video inside Shorts.
+    /// </summary>
+    [HttpGet("Items")]
+    [AllowAnonymous]
+    public IActionResult GetItems(
+        [FromQuery] Guid? folderId,
+        [FromQuery] Guid? userId,
+        [FromQuery] bool? recursive,
+        [FromQuery] string? q,
+        [FromQuery] int? startIndex,
+        [FromQuery] int? limit,
+        [FromQuery] int? maxDurationMinutes)
+    {
+        User? user = GetCurrentUser(userId);
+
+        var result = _feedService.GetItems(
+            user,
+            folderId,
+            recursive,
+            q,
+            startIndex,
+            limit,
             maxDurationMinutes);
 
         return Ok(result);
@@ -145,22 +177,22 @@ public class ShortsController : ControllerBase
 
     private User? GetCurrentUser(Guid? requestedUserId)
     {
-        if (requestedUserId.HasValue && requestedUserId.Value != Guid.Empty)
-        {
-            var user = _userManager.GetUserById(requestedUserId.Value);
-            if (user != null)
-            {
-                return user;
-            }
-        }
-
-        // Try to get from ClaimsPrincipal
+        // Prefer authenticated ClaimsPrincipal so callers cannot spoof another userId
         var claimValue = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
             ?? User.FindFirst("UserId")?.Value;
 
         if (!string.IsNullOrEmpty(claimValue) && Guid.TryParse(claimValue, out var claimGuid))
         {
-            return _userManager.GetUserById(claimGuid);
+            var claimUser = _userManager.GetUserById(claimGuid);
+            if (claimUser != null)
+            {
+                return claimUser;
+            }
+        }
+
+        if (requestedUserId.HasValue && requestedUserId.Value != Guid.Empty)
+        {
+            return _userManager.GetUserById(requestedUserId.Value);
         }
 
         return null;

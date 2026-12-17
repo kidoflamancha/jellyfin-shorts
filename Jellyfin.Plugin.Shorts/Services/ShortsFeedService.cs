@@ -32,64 +32,46 @@ public class ShortsFeedService
         int? limit,
         int? startIndex,
         bool? random,
-        int? maxDurationMinutes)
+        int? maxDurationMinutes,
+        Guid? startItemId = null,
+        int? seed = null)
     {
-        var config = Plugin.Instance?.Configuration ?? new ShortsConfiguration();
-
-        bool isRecursive = recursive ?? config.Recursive;
-        int takeCount = Math.Clamp(limit ?? config.DefaultLimit, 1, 100);
+        var opts = ResolveOptions(recursive, maxDurationMinutes, random);
+        int takeCount = Math.Clamp(limit ?? opts.DefaultLimit, 1, 100);
         int skipIndex = Math.Max(startIndex ?? 0, 0);
-        int durationLimit = maxDurationMinutes ?? config.MaxDurationMinutes;
-        bool isRandom = random ?? config.EnableRandomFeedByDefault;
 
-        var query = new InternalItemsQuery(user)
-        {
-            Recursive = isRecursive,
-            IsFolder = false,
-            MediaTypes = new[] { MediaType.Video }
-        };
-
-        if (folderId.HasValue && folderId.Value != Guid.Empty)
-        {
-            var targetItem = _libraryManager.GetItemById(folderId.Value);
-            if (targetItem != null && !targetItem.IsFolder && targetItem.ParentId != Guid.Empty)
-            {
-                // Target is a single video; use its parent folder instead
-                query.ParentId = targetItem.ParentId;
-            }
-            else
-            {
-                query.ParentId = folderId.Value;
-            }
-        }
-
-        // Fetch candidate videos
-        var items = _libraryManager.GetItemList(query);
-
-        // Filter by duration if configured
-        IEnumerable<BaseItem> filtered = items;
-        if (durationLimit > 0)
-        {
-            long maxTicks = TimeSpan.FromMinutes(durationLimit).Ticks;
-            filtered = filtered.Where(i => !i.RunTimeTicks.HasValue || i.RunTimeTicks.Value <= maxTicks);
-        }
-
-        // Exclude items that are trailers or extras if desired, or keep all playable videos
-        var list = filtered.ToList();
+        var (list, effectiveStartItemId) = BuildCandidateList(user, folderId, opts.Recursive, opts.DurationLimit, startItemId);
         int totalCount = list.Count;
 
-        if (isRandom)
+        if (totalCount > 0 && effectiveStartItemId.HasValue)
         {
-            // Fisher-Yates shuffle
-            var rng = Random.Shared;
-            for (int i = list.Count - 1; i > 0; i--)
+            int anchorIdx = list.FindIndex(i => i.Id == effectiveStartItemId.Value);
+            if (anchorIdx >= 0)
             {
-                int j = rng.Next(i + 1);
-                (list[i], list[j]) = (list[j], list[i]);
+                if (opts.Random)
+                {
+                    var anchorItem = list[anchorIdx];
+                    list.RemoveAt(anchorIdx);
+                    ShuffleItems(list, seed);
+                    list.Insert(0, anchorItem);
+                }
+                else if (anchorIdx > 0)
+                {
+                    list = list.Skip(anchorIdx).Concat(list.Take(anchorIdx)).ToList();
+                }
             }
+            else if (opts.Random)
+            {
+                ShuffleItems(list, seed);
+            }
+        }
+        else if (opts.Random && totalCount > 1)
+        {
+            ShuffleItems(list, seed);
         }
 
         var pagedItems = list.Skip(skipIndex).Take(takeCount).ToList();
+        var parentNames = new Dictionary<Guid, string?>();
 
         var dtoList = pagedItems.Select(item =>
         {
@@ -105,11 +87,11 @@ public class ShortsFeedService
             int? width = item.Width != 0 ? item.Width : videoStream?.Width;
             int? height = item.Height != 0 ? item.Height : videoStream?.Height;
             string? aspectRatio = videoStream?.AspectRatio;
-            string? parentName = item.GetParent()?.Name ?? (item.ParentId != Guid.Empty ? _libraryManager.GetItemById(item.ParentId)?.Name : null);
 
             return new ShortVideoDto
             {
                 Id = item.Id,
+                MediaSourceId = item.Id.ToString("N"),
                 Name = item.Name,
                 Overview = item.Overview,
                 RunTimeTicks = item.RunTimeTicks,
@@ -121,7 +103,7 @@ public class ShortsFeedService
                 VideoCodec = videoStream?.Codec,
                 AudioCodec = audioStream?.Codec,
                 ParentId = item.ParentId,
-                ParentName = parentName,
+                ParentName = ResolveParentName(item, parentNames),
                 DateCreated = item.DateCreated,
                 HasSubtitles = hasSubs
             };
@@ -133,5 +115,144 @@ public class ShortsFeedService
             StartIndex = skipIndex,
             Items = dtoList
         };
+    }
+
+    public ShortVideoListResult GetItems(
+        User? user,
+        Guid? folderId,
+        bool? recursive,
+        string? queryText,
+        int? startIndex,
+        int? limit,
+        int? maxDurationMinutes)
+    {
+        var opts = ResolveOptions(recursive, maxDurationMinutes, null);
+        int takeCount = Math.Clamp(limit ?? 100, 1, 200);
+        int skipIndex = Math.Max(startIndex ?? 0, 0);
+
+        var (list, _) = BuildCandidateList(user, folderId, opts.Recursive, opts.DurationLimit, null);
+
+        IEnumerable<BaseItem> filtered = list;
+        if (!string.IsNullOrWhiteSpace(queryText))
+        {
+            string q = queryText.Trim();
+            filtered = filtered.Where(i =>
+                !string.IsNullOrEmpty(i.Name) && i.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var matched = filtered.ToList();
+        int totalCount = matched.Count;
+        var parentNames = new Dictionary<Guid, string?>();
+
+        var paged = matched.Skip(skipIndex).Take(takeCount).Select(item =>
+        {
+            double durationSeconds = item.RunTimeTicks.HasValue
+                ? TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalSeconds
+                : 0;
+
+            return new ShortVideoSummaryDto
+            {
+                Id = item.Id,
+                Name = item.Name,
+                DurationSeconds = durationSeconds,
+                ParentName = ResolveParentName(item, parentNames)
+            };
+        }).ToArray();
+
+        return new ShortVideoListResult
+        {
+            TotalRecordCount = totalCount,
+            StartIndex = skipIndex,
+            Items = paged
+        };
+    }
+
+    private sealed record ResolvedFeedOptions(bool Recursive, int DefaultLimit, int DurationLimit, bool Random);
+
+    private static ResolvedFeedOptions ResolveOptions(bool? recursive, int? maxDurationMinutes, bool? random)
+    {
+        var config = Plugin.Instance?.Configuration ?? new ShortsConfiguration();
+        return new ResolvedFeedOptions(
+            recursive ?? config.Recursive,
+            config.DefaultLimit,
+            maxDurationMinutes ?? config.MaxDurationMinutes,
+            random ?? config.EnableRandomFeedByDefault);
+    }
+
+    private string? ResolveParentName(BaseItem item, Dictionary<Guid, string?> cache)
+    {
+        if (item.ParentId == Guid.Empty)
+        {
+            return item.GetParent()?.Name;
+        }
+
+        if (!cache.TryGetValue(item.ParentId, out var name))
+        {
+            name = item.GetParent()?.Name ?? _libraryManager.GetItemById(item.ParentId)?.Name;
+            cache[item.ParentId] = name;
+        }
+
+        return name;
+    }
+
+    private (List<BaseItem> Items, Guid? EffectiveStartItemId) BuildCandidateList(
+        User? user,
+        Guid? folderId,
+        bool isRecursive,
+        int durationLimit,
+        Guid? startItemId)
+    {
+        Guid? effectiveStartItemId = (startItemId.HasValue && startItemId.Value != Guid.Empty) ? startItemId : null;
+
+        var query = new InternalItemsQuery(user)
+        {
+            Recursive = isRecursive,
+            IsFolder = false,
+            MediaTypes = new[] { MediaType.Video }
+        };
+
+        if (folderId.HasValue && folderId.Value != Guid.Empty)
+        {
+            var targetItem = _libraryManager.GetItemById(folderId.Value);
+            if (targetItem != null && !targetItem.IsFolder && targetItem.ParentId != Guid.Empty)
+            {
+                // Target is a single video; use its parent folder and anchor playback on this video
+                query.ParentId = targetItem.ParentId;
+                effectiveStartItemId ??= targetItem.Id;
+            }
+            else
+            {
+                query.ParentId = folderId.Value;
+            }
+        }
+
+        var rawItems = _libraryManager.GetItemList(query);
+
+        IEnumerable<BaseItem> filtered = rawItems;
+        if (durationLimit > 0)
+        {
+            long maxTicks = TimeSpan.FromMinutes(durationLimit).Ticks;
+            filtered = filtered.Where(i =>
+                (effectiveStartItemId.HasValue && i.Id == effectiveStartItemId.Value) ||
+                !i.RunTimeTicks.HasValue ||
+                i.RunTimeTicks.Value <= maxTicks);
+        }
+
+        var ordered = filtered
+            .OrderBy(i => i.SortName ?? i.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(i => i.Id)
+            .ToList();
+
+        return (ordered, effectiveStartItemId);
+    }
+
+    private static void ShuffleItems(List<BaseItem> list, int? seed)
+    {
+        var rng = seed.HasValue ? new Random(seed.Value) : Random.Shared;
+        for (int i = list.Count - 1; i > 0; i--)
+        {
+            int j = rng.Next(i + 1);
+            (list[i], list[j]) = (list[j], list[i]);
+        }
     }
 }
