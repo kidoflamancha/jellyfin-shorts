@@ -5,8 +5,8 @@
 
   let modalEl = null;
   let iframeEl = null;
-  let lastCheckedId = null;
-  let isCurrentItemSingleVideo = false;
+  let pendingCheckId = null;
+  let lastIneligibleId = null;
   let savedScrollY = 0;
 
   function lockHostViewport() {
@@ -170,14 +170,20 @@
     return params.get('id') || params.get('parentId') || params.get('topParentId') || '';
   }
 
-  function createAndAppendButton(container, folderId) {
-    if (container.querySelector('.btn-shorts-launch')) return;
+  function createAndAppendButton(container, folderId, startItemId, titleText) {
+    const existing = container.querySelector('.btn-shorts-launch');
+    const desiredKey = `${folderId || ''}|${startItemId || ''}`;
+    if (existing) {
+      if (existing.dataset.shortsKey === desiredKey) return;
+      existing.remove();
+    }
 
     // Gradient capsule icon button without text
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'emby-button btn-shorts-launch';
-    btn.title = '刷短视频 (Shorts)';
+    btn.dataset.shortsKey = desiredKey;
+    btn.title = titleText || (startItemId ? '使用 Shorts 播放器播放' : '刷短视频 (Shorts)');
     btn.style.cssText = `
       background: linear-gradient(135deg, #ff2c55 0%, #00a4dc 100%) !important;
       color: #fff !important;
@@ -214,7 +220,7 @@
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      window.openShortsModal(folderId);
+      window.openShortsModal(folderId, startItemId);
     });
 
     container.appendChild(btn);
@@ -228,37 +234,57 @@
       document.querySelector('.detailPageWrapperContainer .detailRibbon')
     ];
 
-    const container = targetContainers.find(c => c && !c.querySelector('.btn-shorts-launch'));
+    const container = targetContainers.find(Boolean);
     if (!container) return;
 
-    const folderId = getFolderIdFromUrl();
-    if (!folderId) return;
+    const itemId = getFolderIdFromUrl();
+    if (!itemId) return;
+
+    const existing = container.querySelector('.btn-shorts-launch');
+    if (lastIneligibleId === itemId) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing && (existing.dataset.shortsKey === `${itemId}|` || existing.dataset.shortsKey.endsWith(`|${itemId}`))) {
+      return;
+    }
 
     const apiClient = window.ApiClient;
     if (apiClient) {
-      if (lastCheckedId === folderId && isCurrentItemSingleVideo) {
-        return;
-      }
+      if (pendingCheckId === itemId) return;
+      pendingCheckId = itemId;
 
-      apiClient.getItem(apiClient.getCurrentUserId(), folderId).then(item => {
-        lastCheckedId = folderId;
-        // If single video item (Movie, Video, Episode), DO NOT show shorts button!
-        if (item && !item.IsFolder && item.Type !== 'Playlist' && item.Type !== 'BoxSet' && item.Type !== 'Series') {
-          isCurrentItemSingleVideo = true;
+      apiClient.getItem(apiClient.getCurrentUserId(), itemId).then(item => {
+        if (pendingCheckId !== itemId) return;
+        pendingCheckId = null;
+        if (getFolderIdFromUrl() !== itemId) return;
+        if (!item) return;
+
+        const isContainer = item.IsFolder || item.Type === 'Playlist' || item.Type === 'BoxSet' || item.Type === 'Series' || item.Type === 'Season';
+        if (isContainer) {
+          lastIneligibleId = null;
+          createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)');
           return;
         }
 
-        isCurrentItemSingleVideo = false;
-        createAndAppendButton(container, folderId);
-      }).catch(() => {
-        // Fallback: check DOM elements
-        if (document.querySelector('.trackSelections') || document.querySelector('.btnPlaystate')) {
-          return; // likely single video
+        if (item.MediaType && item.MediaType !== 'Video') {
+          lastIneligibleId = itemId;
+          const staleBtn = container.querySelector('.btn-shorts-launch');
+          if (staleBtn) staleBtn.remove();
+          return;
         }
-        createAndAppendButton(container, folderId);
+
+        lastIneligibleId = null;
+        const resolvedFolderId = item.ParentId || item.Id || itemId;
+        createAndAppendButton(container, resolvedFolderId, item.Id || itemId, '使用 Shorts 播放器播放');
+      }).catch(() => {
+        if (pendingCheckId !== itemId) return;
+        pendingCheckId = null;
+        if (getFolderIdFromUrl() !== itemId) return;
+        createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)');
       });
     } else {
-      createAndAppendButton(container, folderId);
+      createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)');
     }
   }
 

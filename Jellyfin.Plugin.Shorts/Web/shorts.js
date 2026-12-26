@@ -121,6 +121,7 @@
   const spinner = document.getElementById('spinner');
   const emptyMessage = document.getElementById('empty-message');
 
+  const seekPreview = document.getElementById('seek-preview');
   const progressContainer = document.getElementById('progress-container');
   const progressFill = document.getElementById('progress-fill');
   const progressBuffered = document.getElementById('progress-buffered');
@@ -610,6 +611,9 @@
 
   function renderCurrent() {
     if (!videos.length || currentIndex < 0 || currentIndex >= videos.length) return;
+
+    // Cancel any in-progress seek/drag gesture so it cannot leak onto the new video
+    cancelActiveSeeks();
 
     // Abort any in-flight background download so new current video gets 100% bandwidth!
     if (currentPreloadAbortCtrl) {
@@ -1231,12 +1235,100 @@
   let touchStartX = 0;
   let touchStartY = 0;
   let touchDiffY = 0;
+  let gestureAxis = null; // null | 'horizontal' | 'vertical'
+  let seekStartTime = 0;
+  let seekPreviewTarget = 0;
+  let seekPreviewHideTimer = null;
+  let seekItemId = '';
+  let activeTouchId = null;
   let isSwiping = false;
   let isTouchMoved = false;
   let touchActive = false;
   let lastTouchEndTime = 0;
   let lastTapTime = 0;
   let tapTimer = null;
+  let isScrubbing = false;
+  let scrubPointerId = null;
+  let scrubTargetTime = 0;
+  let scrubItemId = '';
+
+  function getCurrentVideoId() {
+    const item = videos[currentIndex];
+    return item ? (item.id || item.Id || '') : '';
+  }
+
+  function findTouchById(touchList, id) {
+    if (!touchList || id === null) return null;
+    for (let i = 0; i < touchList.length; i++) {
+      if (touchList[i].identifier === id) return touchList[i];
+    }
+    return null;
+  }
+
+  function cancelActiveSeeks() {
+    if (isScrubbing) {
+      const capturedId = scrubPointerId;
+      isScrubbing = false;
+      scrubPointerId = null;
+      scrubItemId = '';
+      if (capturedId !== null) {
+        try {
+          progressContainer.releasePointerCapture(capturedId);
+        } catch (err) {}
+      }
+    }
+    if (touchActive || gestureAxis === 'horizontal') {
+      touchActive = false;
+      activeTouchId = null;
+      gestureAxis = null;
+      isSwiping = false;
+      isTouchMoved = false;
+      touchDiffY = 0;
+      seekItemId = '';
+      viewport.style.transform = 'translateY(0)';
+    }
+    progressContainer.classList.remove('scrubbing');
+    hideSeekPreview();
+  }
+
+  function updateProgressVisual(pct) {
+    const clamped = Math.max(0, Math.min(100, pct));
+    progressFill.style.width = `${clamped}%`;
+    progressThumb.style.left = `${clamped}%`;
+  }
+
+  function showSeekPreview(targetTime, duration, deltaSec = null, autoHideMs = 0) {
+    if (!seekPreview || !isFinite(duration) || duration <= 0) return;
+    clearTimeout(seekPreviewHideTimer);
+    const timeText = `${formatDuration(targetTime)} / ${formatDuration(duration)}`;
+    if (deltaSec !== null && deltaSec !== 0) {
+      const prefix = deltaSec > 0 ? `▶▶ +${deltaSec}s` : `◀◀ ${deltaSec}s`;
+      seekPreview.textContent = `${prefix}  ·  ${timeText}`;
+    } else {
+      seekPreview.textContent = timeText;
+    }
+    seekPreview.classList.add('visible');
+    if (autoHideMs > 0) {
+      seekPreviewHideTimer = setTimeout(() => {
+        seekPreview.classList.remove('visible');
+      }, autoHideMs);
+    }
+  }
+
+  function hideSeekPreview() {
+    clearTimeout(seekPreviewHideTimer);
+    if (seekPreview) seekPreview.classList.remove('visible');
+  }
+
+  function seekByDelta(deltaSeconds) {
+    const dur = videoCurrent.duration;
+    if (!dur || !isFinite(dur)) return;
+    const target = Math.max(0, Math.min(dur, (videoCurrent.currentTime || 0) + deltaSeconds));
+    videoCurrent.currentTime = target;
+    updateProgressVisual((target / dur) * 100);
+    showSeekPreview(target, dur, Math.round(deltaSeconds), 700);
+    wakeControls();
+  }
 
   function isScrollableModalTarget(target) {
     return Boolean(target && target.closest('.playlist-list, .ratio-sheet'));
@@ -1254,15 +1346,30 @@
   window.addEventListener('touchstart', (e) => {
     // Exclude touches on interactive buttons, progress bar, or modal sheet
     if (e.target.closest('button, input, .action-item, .progress-container, .modal-backdrop')) {
+      if (gestureAxis === 'horizontal') {
+        cancelActiveSeeks();
+      }
       touchActive = false;
+      activeTouchId = null;
       return;
     }
 
-    touchActive = true;
+    // Multi-touch cancels any active horizontal seek to avoid stuck scrubbing state
+    if (e.touches.length > 1 || touchActive) {
+      cancelActiveSeeks();
+      return;
+    }
+
     const t = e.touches[0];
+    touchActive = true;
+    activeTouchId = t.identifier;
     touchStartX = t.clientX;
     touchStartY = t.clientY;
     touchDiffY = 0;
+    gestureAxis = null;
+    seekStartTime = videoCurrent.currentTime || 0;
+    seekPreviewTarget = seekStartTime;
+    seekItemId = getCurrentVideoId();
     isSwiping = false;
     isTouchMoved = false;
     viewport.style.transition = 'none';
@@ -1275,7 +1382,8 @@
     }
     if (!touchActive || e.touches.length !== 1) return;
 
-    const t = e.touches[0];
+    const t = findTouchById(e.touches, activeTouchId);
+    if (!t) return;
     const diffX = t.clientX - touchStartX;
     const diffY = t.clientY - touchStartY;
 
@@ -1284,23 +1392,76 @@
       isTouchMoved = true;
     }
 
-    touchDiffY = diffY;
+    // Lock gesture direction once movement passes threshold
+    if (!gestureAxis && (Math.abs(diffX) > 8 || Math.abs(diffY) > 8)) {
+      const dur = videoCurrent.duration;
+      if (Math.abs(diffX) > Math.abs(diffY) * 1.2 && dur && isFinite(dur) && dur > 0) {
+        gestureAxis = 'horizontal';
+        progressContainer.classList.add('scrubbing');
+      } else {
+        gestureAxis = 'vertical';
+      }
+    }
+
     isSwiping = true;
 
-    // Hard stop at boundary ends (no elastic rubber-band stretch on first/last video)
-    let moveY = touchDiffY;
-    if ((currentIndex === 0 && touchDiffY > 0) || (currentIndex === videos.length - 1 && touchDiffY < 0)) {
-      moveY = 0;
+    if (gestureAxis === 'horizontal') {
+      const dur = videoCurrent.duration;
+      if (!dur || !isFinite(dur) || dur <= 0) return;
+      viewport.style.transform = 'translateY(0)';
+      const fullSwipeSeconds = Math.min(Math.max(dur * 0.6, 30), 150);
+      const rawDelta = (diffX / Math.max(window.innerWidth, 320)) * fullSwipeSeconds;
+      seekPreviewTarget = Math.max(0, Math.min(dur, seekStartTime + rawDelta));
+      const deltaSec = Math.round(seekPreviewTarget - seekStartTime);
+      updateProgressVisual((seekPreviewTarget / dur) * 100);
+      showSeekPreview(seekPreviewTarget, dur, deltaSec);
+      return;
     }
-    viewport.style.transform = `translateY(${moveY}px)`;
+
+    if (gestureAxis === 'vertical') {
+      touchDiffY = diffY;
+      // Hard stop at boundary ends (no elastic rubber-band stretch on first/last video)
+      let moveY = touchDiffY;
+      if ((currentIndex === 0 && touchDiffY > 0) || (currentIndex === videos.length - 1 && touchDiffY < 0)) {
+        moveY = 0;
+      }
+      viewport.style.transform = `translateY(${moveY}px)`;
+    }
   }, { passive: false });
 
-  window.addEventListener('touchend', (e) => {
+  function finishTouchGesture(e, cancelled = false) {
     if (!touchActive) return;
-    touchActive = false;
+    const endedTouch = findTouchById(e.changedTouches, activeTouchId);
+    if (!endedTouch) return;
 
-    // If the finger dragged -> handle video transition
-    if (isSwiping && isTouchMoved) {
+    touchActive = false;
+    activeTouchId = null;
+
+    if (gestureAxis === 'horizontal') {
+      const sameItem = Boolean(seekItemId && seekItemId === getCurrentVideoId());
+      seekItemId = '';
+      progressContainer.classList.remove('scrubbing');
+      hideSeekPreview();
+      if (!cancelled && sameItem && videoCurrent.duration && isFinite(videoCurrent.duration)) {
+        videoCurrent.currentTime = seekPreviewTarget;
+        updateProgressVisual((seekPreviewTarget / videoCurrent.duration) * 100);
+      } else if (videoCurrent.duration && isFinite(videoCurrent.duration)) {
+        updateProgressVisual(((videoCurrent.currentTime || 0) / videoCurrent.duration) * 100);
+      }
+      lastTouchEndTime = Date.now();
+      gestureAxis = null;
+      isSwiping = false;
+      isTouchMoved = false;
+      touchDiffY = 0;
+      return;
+    }
+
+    seekItemId = '';
+    const activeAxis = gestureAxis;
+    gestureAxis = null;
+
+    // If the finger dragged vertically -> handle video transition
+    if (isSwiping && isTouchMoved && activeAxis === 'vertical' && !cancelled) {
       isSwiping = false;
       isTouchMoved = false;
       viewport.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.4, 1)';
@@ -1316,6 +1477,15 @@
       return;
     }
 
+    if (cancelled) {
+      viewport.style.transition = 'transform 0.2s cubic-bezier(0.2, 0.9, 0.4, 1)';
+      viewport.style.transform = 'translateY(0)';
+      isSwiping = false;
+      isTouchMoved = false;
+      touchDiffY = 0;
+      return;
+    }
+
     isSwiping = false;
 
     // If the finger did not drag -> It's a genuine tap!
@@ -1325,7 +1495,10 @@
       handleTapOrClick(touchPos ? touchPos.clientX : window.innerWidth / 2, touchPos ? touchPos.clientY : window.innerHeight / 2);
     }
     isTouchMoved = false;
-  });
+  }
+
+  window.addEventListener('touchend', (e) => finishTouchGesture(e, false));
+  window.addEventListener('touchcancel', (e) => finishTouchGesture(e, true));
 
   // Desktop click on card-current
   cardCurrent.addEventListener('click', (e) => {
@@ -1394,6 +1567,12 @@
       goToNext();
     } else if (e.key === 'ArrowUp' || e.key === 'k') {
       goToPrev();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      seekByDelta(-5);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      seekByDelta(5);
     } else if (e.key === ' ') {
       e.preventDefault();
       togglePlayPause();
@@ -1408,10 +1587,9 @@
 
   // Progress Bar live updating
   videoCurrent.addEventListener('timeupdate', () => {
-    if (!videoCurrent.duration) return;
+    if (!videoCurrent.duration || isScrubbing || gestureAxis === 'horizontal') return;
     const pct = (videoCurrent.currentTime / videoCurrent.duration) * 100;
-    progressFill.style.width = `${pct}%`;
-    progressThumb.style.left = `${pct}%`;
+    updateProgressVisual(pct);
 
     if (videoCurrent.buffered.length > 0) {
       const bufferedEnd = videoCurrent.buffered.end(videoCurrent.buffered.length - 1);
@@ -1420,14 +1598,76 @@
     }
   });
 
-  // Progress scrubbing
-  progressContainer.addEventListener('click', (e) => {
+  // Progress scrubbing (Pointer Events: smooth drag on both touch & mouse)
+  function getScrubRatio(clientX) {
     const rect = progressContainer.getBoundingClientRect();
-    const pos = (e.clientX - rect.left) / rect.width;
-    if (videoCurrent.duration) {
-      videoCurrent.currentTime = pos * videoCurrent.duration;
-    }
+    if (!rect.width) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  }
+
+  progressContainer.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const dur = videoCurrent.duration;
+    if (!dur || !isFinite(dur)) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    isScrubbing = true;
+    scrubPointerId = e.pointerId;
+    scrubItemId = getCurrentVideoId();
+    progressContainer.classList.add('scrubbing');
+    try {
+      progressContainer.setPointerCapture(e.pointerId);
+    } catch (err) {}
+
+    const ratio = getScrubRatio(e.clientX);
+    scrubTargetTime = ratio * dur;
+    updateProgressVisual(ratio * 100);
+    showSeekPreview(scrubTargetTime, dur);
     wakeControls();
+  });
+
+  progressContainer.addEventListener('pointermove', (e) => {
+    if (!isScrubbing || e.pointerId !== scrubPointerId) return;
+    const dur = videoCurrent.duration;
+    if (!dur || !isFinite(dur)) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    const ratio = getScrubRatio(e.clientX);
+    scrubTargetTime = ratio * dur;
+    updateProgressVisual(ratio * 100);
+    showSeekPreview(scrubTargetTime, dur);
+  });
+
+  function finishProgressScrub(e, cancelled = false) {
+    if (!isScrubbing || e.pointerId !== scrubPointerId) return;
+    isScrubbing = false;
+    const capturedId = scrubPointerId;
+    const sameItem = Boolean(scrubItemId && scrubItemId === getCurrentVideoId());
+    scrubPointerId = null;
+    scrubItemId = '';
+    progressContainer.classList.remove('scrubbing');
+    try {
+      progressContainer.releasePointerCapture(capturedId);
+    } catch (err) {}
+    hideSeekPreview();
+
+    const dur = videoCurrent.duration;
+    if (!cancelled && sameItem && dur && isFinite(dur)) {
+      videoCurrent.currentTime = scrubTargetTime;
+      updateProgressVisual((scrubTargetTime / dur) * 100);
+    } else if (dur && isFinite(dur)) {
+      updateProgressVisual(((videoCurrent.currentTime || 0) / dur) * 100);
+    }
+    scheduleIdleHide();
+  }
+
+  progressContainer.addEventListener('pointerup', (e) => finishProgressScrub(e, false));
+  progressContainer.addEventListener('pointercancel', (e) => finishProgressScrub(e, true));
+
+  progressContainer.addEventListener('click', (e) => {
+    e.stopPropagation();
   });
 
   // Action Buttons
