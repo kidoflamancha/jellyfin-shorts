@@ -4,27 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Jellyfin Shorts</title>
-  <link rel="stylesheet" href="/Shorts/web/shorts.css?v=20261226_01">
+  <link rel="stylesheet" href="/Shorts/web/shorts.css?v=20261226_06">
 </head>
 <body>
   <div id="shorts-container">
-    <!-- Top Navigation -->
+    <!-- Top Navigation (Minimal: Close | Media Filter | Mute + Settings) -->
     <header class="top-bar chrome-element">
       <button id="btn-close" class="icon-btn" title="退出">
         <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
       </button>
-      <button id="btn-playlist" class="top-title-btn" type="button" title="选择从哪个视频开始">
-        <span id="top-title" class="top-title">Shorts</span>
-        <svg class="top-title-chevron" viewBox="0 0 24 24"><path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
-      </button>
-      <div style="display:flex;gap:8px;">
-        <button id="btn-random" class="icon-btn" title="播放模式">
-          <span id="random-icon-wrapper" class="icon-wrapper"></span>
-        </button>
-        <button id="btn-autonext" class="icon-btn" title="连播模式">
-          <span id="autonext-icon-wrapper" class="icon-wrapper"></span>
-        </button>
+
+      <nav id="media-filter-tabs" class="media-filter-tabs" aria-label="内容筛选">
+        <button type="button" class="filter-tab active" data-filter="video">视频</button>
+        <button type="button" class="filter-tab" data-filter="all">全部</button>
+        <button type="button" class="filter-tab" data-filter="photo">图片</button>
+      </nav>
+
+      <div class="top-right-actions">
         <button id="btn-mute" class="icon-btn" title="静音开关"></button>
+        <button id="btn-settings" class="icon-btn" title="播放设置">
+          <svg viewBox="0 0 24 24"><path d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
+        </button>
       </div>
     </header>
 
@@ -43,16 +43,19 @@
     <main id="viewport" class="feed-viewport">
       <section id="card-prev" class="video-card" style="transform: translateY(-100%);">
         <video playsinline loop muted preload="none"></video>
+        <img class="photo-view" alt="" draggable="false">
       </section>
       <section id="card-current" class="video-card" style="transform: translateY(0);">
         <video playsinline loop muted autoplay></video>
+        <img class="photo-view" alt="" draggable="false">
       </section>
       <section id="card-next" class="video-card" style="transform: translateY(100%);">
         <video playsinline loop muted preload="none"></video>
+        <img class="photo-view" alt="" draggable="false">
       </section>
     </main>
 
-    <!-- Side Actions -->
+    <!-- Side Actions (High-frequency only: Like & Picker) -->
     <aside class="side-actions chrome-element">
       <div class="action-item" id="btn-like">
         <div class="action-btn">
@@ -61,24 +64,18 @@
         <span class="action-label" id="like-label">喜欢</span>
       </div>
 
-      <div class="action-item" id="btn-fit">
+      <div class="action-item" id="btn-playlist">
         <div class="action-btn">
-          <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+          <svg viewBox="0 0 24 24"><path d="M4 10h12v2H4v-2zm0-4h12v2H4V6zm0 8h8v2H4v-2zm10 0v6l5-3-5-3z"/></svg>
         </div>
-        <span class="action-label" id="ratio-label">比例</span>
-      </div>
-
-      <div class="action-item" id="btn-quality">
-        <div class="action-btn">
-          <svg viewBox="0 0 24 24"><path d="M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 11H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm7-1c0 .55-.45 1-1 1h-4V9h4c.55 0 1 .45 1 1v4zm-1.5-3.5h-2v3h2v-3z"/></svg>
-        </div>
-        <span class="action-label" id="quality-label">原画</span>
+        <span class="action-label">选片</span>
       </div>
     </aside>
 
     <!-- Bottom Overlay Meta & Progress -->
     <footer class="bottom-overlay">
       <div id="meta-text-wrapper" class="chrome-element">
+        <div id="top-title" class="meta-folder-label"></div>
         <div id="info-title" class="video-info-title"></div>
         <div id="info-tags" class="video-meta-tags"></div>
       </div>
@@ -93,48 +90,53 @@
       </div>
     </footer>
 
-    <!-- Quality Selector Bottom Sheet Modal -->
-    <div id="quality-modal" class="modal-backdrop">
-      <div class="quality-sheet">
+    <!-- Unified Playback Settings Bottom Sheet Modal -->
+    <div id="settings-modal" class="modal-backdrop">
+      <div class="quality-sheet settings-sheet">
         <div class="sheet-header">
-          <span class="sheet-title">画质与码率选择</span>
-          <button id="btn-close-quality" class="icon-btn-text">✕</button>
+          <span class="sheet-title">播放设置</span>
+          <button id="btn-close-settings" class="icon-btn-text">✕</button>
         </div>
-        <div class="quality-options" id="quality-options"></div>
-      </div>
-    </div>
 
-    <!-- Aspect Ratio & Viewport Selector Bottom Sheet Modal -->
-    <div id="ratio-modal" class="modal-backdrop">
-      <div class="quality-sheet ratio-sheet">
-        <div class="sheet-header">
-          <span class="sheet-title">画面比例与视口设置</span>
-          <button id="btn-close-ratio" class="icon-btn-text">✕</button>
-        </div>
+        <div class="sheet-section-label">播放顺序</div>
+        <div class="viewport-toggle-group" id="order-mode-options"></div>
+
+        <div class="sheet-section-label">连播模式</div>
+        <div class="viewport-toggle-group" id="autonext-mode-options"></div>
+
+        <div class="sheet-section-label">图片轮播间隔（自动连播时生效）</div>
+        <div class="interval-pill-group" id="photo-interval-options"></div>
+
         <div class="sheet-section-label">视口宽度（电脑 / 平板）</div>
         <div class="viewport-toggle-group" id="viewport-mode-options"></div>
+
         <div class="sheet-section-label">画面比例与填充</div>
-        <div class="quality-options" id="ratio-options"></div>
+        <div class="chip-grid" id="ratio-options"></div>
+
+        <div id="quality-section">
+          <div class="sheet-section-label">画质与码率（仅视频）</div>
+          <div class="quality-options" id="quality-options"></div>
+        </div>
       </div>
     </div>
 
-    <!-- Playlist / Starting Video Picker Bottom Sheet Modal -->
+    <!-- Playlist / Starting Item Picker Bottom Sheet Modal -->
     <div id="playlist-modal" class="modal-backdrop">
       <div class="quality-sheet playlist-sheet">
         <div class="sheet-header">
           <div>
-            <span class="sheet-title">选择起始视频</span>
+            <span class="sheet-title">选择起始内容</span>
             <span id="playlist-count" class="playlist-count"></span>
           </div>
           <button id="btn-close-playlist" class="icon-btn-text">✕</button>
         </div>
-        <input id="playlist-search" class="playlist-search" type="search" placeholder="搜索视频名称..." autocomplete="off">
+        <input id="playlist-search" class="playlist-search" type="search" placeholder="搜索名称..." autocomplete="off">
         <div id="playlist-items" class="playlist-list"></div>
       </div>
     </div>
   </div>
 
-  <script src="/Shorts/web/hls.min.js?v=20261226_01"></script>
-  <script src="/Shorts/web/shorts.js?v=20261226_05"></script>
+  <script src="/Shorts/web/hls.min.js?v=20261226_06"></script>
+  <script src="/Shorts/web/shorts.js?v=20261226_07"></script>
 </body>
 </html>

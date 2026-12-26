@@ -6,6 +6,8 @@ public class ShortVideoDto
 {
     public Guid Id { get; set; }
 
+    public string MediaType { get; set; } = "Video";
+
     public string MediaSourceId { get; set; } = string.Empty;
 
     public string Name { get; set; } = string.Empty;
@@ -49,6 +51,8 @@ public class ShortVideoFeedResult
 public class ShortVideoSummaryDto
 {
     public Guid Id { get; set; }
+
+    public string MediaType { get; set; } = "Video";
 
     public string Name { get; set; } = string.Empty;
 

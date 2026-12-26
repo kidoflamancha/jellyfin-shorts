@@ -34,13 +34,14 @@ public class ShortsFeedService
         bool? random,
         int? maxDurationMinutes,
         Guid? startItemId = null,
-        int? seed = null)
+        int? seed = null,
+        string? mediaFilter = null)
     {
         var opts = ResolveOptions(recursive, maxDurationMinutes, random);
         int takeCount = Math.Clamp(limit ?? opts.DefaultLimit, 1, 100);
         int skipIndex = Math.Max(startIndex ?? 0, 0);
 
-        var (list, effectiveStartItemId) = BuildCandidateList(user, folderId, opts.Recursive, opts.DurationLimit, startItemId);
+        var (list, effectiveStartItemId) = BuildCandidateList(user, folderId, opts.Recursive, opts.DurationLimit, startItemId, mediaFilter);
         int totalCount = list.Count;
 
         if (totalCount > 0 && effectiveStartItemId.HasValue)
@@ -75,12 +76,13 @@ public class ShortsFeedService
 
         var dtoList = pagedItems.Select(item =>
         {
-            var mediaStreams = item.GetMediaStreams();
+            bool isPhoto = item.MediaType == MediaType.Photo;
+            var mediaStreams = isPhoto ? Array.Empty<MediaStream>() : item.GetMediaStreams().ToArray();
             var videoStream = mediaStreams.FirstOrDefault(s => s.Type == MediaStreamType.Video);
             var audioStream = mediaStreams.FirstOrDefault(s => s.Type == MediaStreamType.Audio);
-            bool hasSubs = mediaStreams.Any(s => s.Type == MediaStreamType.Subtitle);
+            bool hasSubs = !isPhoto && mediaStreams.Any(s => s.Type == MediaStreamType.Subtitle);
 
-            double durationSeconds = item.RunTimeTicks.HasValue
+            double durationSeconds = !isPhoto && item.RunTimeTicks.HasValue
                 ? TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalSeconds
                 : 0;
 
@@ -91,10 +93,11 @@ public class ShortsFeedService
             return new ShortVideoDto
             {
                 Id = item.Id,
+                MediaType = isPhoto ? "Photo" : "Video",
                 MediaSourceId = item.Id.ToString("N"),
                 Name = item.Name,
                 Overview = item.Overview,
-                RunTimeTicks = item.RunTimeTicks,
+                RunTimeTicks = isPhoto ? null : item.RunTimeTicks,
                 DurationSeconds = durationSeconds,
                 Width = width,
                 Height = height,
@@ -124,13 +127,14 @@ public class ShortsFeedService
         string? queryText,
         int? startIndex,
         int? limit,
-        int? maxDurationMinutes)
+        int? maxDurationMinutes,
+        string? mediaFilter = null)
     {
         var opts = ResolveOptions(recursive, maxDurationMinutes, null);
         int takeCount = Math.Clamp(limit ?? 100, 1, 200);
         int skipIndex = Math.Max(startIndex ?? 0, 0);
 
-        var (list, _) = BuildCandidateList(user, folderId, opts.Recursive, opts.DurationLimit, null);
+        var (list, _) = BuildCandidateList(user, folderId, opts.Recursive, opts.DurationLimit, null, mediaFilter);
 
         IEnumerable<BaseItem> filtered = list;
         if (!string.IsNullOrWhiteSpace(queryText))
@@ -146,13 +150,15 @@ public class ShortsFeedService
 
         var paged = matched.Skip(skipIndex).Take(takeCount).Select(item =>
         {
-            double durationSeconds = item.RunTimeTicks.HasValue
+            bool isPhoto = item.MediaType == MediaType.Photo;
+            double durationSeconds = !isPhoto && item.RunTimeTicks.HasValue
                 ? TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalSeconds
                 : 0;
 
             return new ShortVideoSummaryDto
             {
                 Id = item.Id,
+                MediaType = isPhoto ? "Photo" : "Video",
                 Name = item.Name,
                 DurationSeconds = durationSeconds,
                 ParentName = ResolveParentName(item, parentNames)
@@ -195,12 +201,23 @@ public class ShortsFeedService
         return name;
     }
 
+    private static MediaType[] ResolveMediaTypes(string? mediaFilter)
+    {
+        return (mediaFilter?.Trim().ToLowerInvariant()) switch
+        {
+            "photo" => new[] { MediaType.Photo },
+            "all" => new[] { MediaType.Video, MediaType.Photo },
+            _ => new[] { MediaType.Video }
+        };
+    }
+
     private (List<BaseItem> Items, Guid? EffectiveStartItemId) BuildCandidateList(
         User? user,
         Guid? folderId,
         bool isRecursive,
         int durationLimit,
-        Guid? startItemId)
+        Guid? startItemId,
+        string? mediaFilter)
     {
         Guid? effectiveStartItemId = (startItemId.HasValue && startItemId.Value != Guid.Empty) ? startItemId : null;
 
@@ -208,7 +225,7 @@ public class ShortsFeedService
         {
             Recursive = isRecursive,
             IsFolder = false,
-            MediaTypes = new[] { MediaType.Video }
+            MediaTypes = ResolveMediaTypes(mediaFilter)
         };
 
         if (folderId.HasValue && folderId.Value != Guid.Empty)
@@ -216,7 +233,7 @@ public class ShortsFeedService
             var targetItem = _libraryManager.GetItemById(folderId.Value);
             if (targetItem != null && !targetItem.IsFolder && targetItem.ParentId != Guid.Empty)
             {
-                // Target is a single video; use its parent folder and anchor playback on this video
+                // Target is a single item; use its parent folder and anchor playback on it
                 query.ParentId = targetItem.ParentId;
                 effectiveStartItemId ??= targetItem.Id;
             }
@@ -233,6 +250,7 @@ public class ShortsFeedService
         {
             long maxTicks = TimeSpan.FromMinutes(durationLimit).Ticks;
             filtered = filtered.Where(i =>
+                i.MediaType == MediaType.Photo ||
                 (effectiveStartItemId.HasValue && i.Id == effectiveStartItemId.Value) ||
                 !i.RunTimeTicks.HasValue ||
                 i.RunTimeTicks.Value <= maxTicks);

@@ -32,6 +32,12 @@
   }
   let isRandom = localStorage.getItem('shorts_random') !== 'false';
   let isAutoAdvance = localStorage.getItem('shorts_auto_advance') === 'true';
+  const PHOTO_INTERVALS = [2, 3, 5, 8, 10];
+  let photoIntervalSec = parseInt(localStorage.getItem('shorts_photo_interval') || '3', 10);
+  if (!PHOTO_INTERVALS.includes(photoIntervalSec)) {
+    photoIntervalSec = 3;
+  }
+  const MEDIA_FILTERS = ['video', 'all', 'photo'];
   let userPausedManually = false;
   let autoUnmutePending = false;
   let feedSeed = Math.floor(Math.random() * 2147483647);
@@ -53,6 +59,10 @@
   const urlParams = new URLSearchParams(window.location.search);
   const folderId = urlParams.get('folderId') || '';
   let startItemId = urlParams.get('startItemId') || '';
+  let mediaFilter = (urlParams.get('mediaFilter') || localStorage.getItem('shorts_media_filter') || 'video').toLowerCase();
+  if (!MEDIA_FILTERS.includes(mediaFilter)) {
+    mediaFilter = 'video';
+  }
   let token = urlParams.get('token') || urlParams.get('api_key') || '';
   let userId = urlParams.get('userId') || '';
 
@@ -87,30 +97,28 @@
   const videoPrev = cardPrev.querySelector('video');
   const videoCurrent = cardCurrent.querySelector('video');
   const videoNext = cardNext.querySelector('video');
+  const photoPrev = cardPrev.querySelector('.photo-view');
+  const photoCurrent = cardCurrent.querySelector('.photo-view');
+  const photoNext = cardNext.querySelector('.photo-view');
 
   const btnPlaylist = document.getElementById('btn-playlist');
   const topTitle = document.getElementById('top-title');
   const infoTitle = document.getElementById('info-title');
   const infoTags = document.getElementById('info-tags');
   const btnClose = document.getElementById('btn-close');
-  const btnRandom = document.getElementById('btn-random');
-  const randomIconWrapper = document.getElementById('random-icon-wrapper');
-  const btnAutoNext = document.getElementById('btn-autonext');
-  const autoNextIconWrapper = document.getElementById('autonext-icon-wrapper');
+  const mediaFilterTabs = document.getElementById('media-filter-tabs');
   const btnMute = document.getElementById('btn-mute');
-  const btnFit = document.getElementById('btn-fit');
-  const ratioLabel = document.getElementById('ratio-label');
-  const ratioModal = document.getElementById('ratio-modal');
+  const btnSettings = document.getElementById('btn-settings');
+  const settingsModal = document.getElementById('settings-modal');
+  const btnCloseSettings = document.getElementById('btn-close-settings');
+  const orderModeOptionsEl = document.getElementById('order-mode-options');
+  const autoNextModeOptionsEl = document.getElementById('autonext-mode-options');
+  const photoIntervalOptionsEl = document.getElementById('photo-interval-options');
   const viewportModeOptionsEl = document.getElementById('viewport-mode-options');
   const ratioOptionsEl = document.getElementById('ratio-options');
-  const btnCloseRatio = document.getElementById('btn-close-ratio');
+  const qualityOptionsEl = document.getElementById('quality-options');
   const btnLike = document.getElementById('btn-like');
   const likeLabel = document.getElementById('like-label');
-  const btnQuality = document.getElementById('btn-quality');
-  const qualityLabel = document.getElementById('quality-label');
-  const qualityModal = document.getElementById('quality-modal');
-  const qualityOptionsEl = document.getElementById('quality-options');
-  const btnCloseQuality = document.getElementById('btn-close-quality');
   const playlistModal = document.getElementById('playlist-modal');
   const playlistSearch = document.getElementById('playlist-search');
   const playlistItemsEl = document.getElementById('playlist-items');
@@ -186,6 +194,7 @@
     if (nextIdx >= videos.length) return;
 
     const item = videos[nextIdx];
+    if (isPhotoItem(item)) return;
     const itemId = item.id || item.Id;
     if (!itemId || blobCache.has(itemId)) return;
 
@@ -453,13 +462,94 @@
     playCurrentVideo();
   }
 
+  function isPhotoItem(item) {
+    return Boolean(item && (item.mediaType === 'Photo' || item.MediaType === 'Photo'));
+  }
+
+  function buildPhotoUrl(item) {
+    const itemId = item.id || item.Id;
+    let url = `/Items/${itemId}/Images/Primary`;
+    if (token) url += `?api_key=${encodeURIComponent(token)}`;
+    return url;
+  }
+
+  let photoSlideshowTimer = null;
+  let photoProgressRaf = null;
+  let photoSlideStartMs = 0;
+
+  function cancelPhotoSlideshow() {
+    clearTimeout(photoSlideshowTimer);
+    photoSlideshowTimer = null;
+    if (photoProgressRaf) {
+      cancelAnimationFrame(photoProgressRaf);
+      photoProgressRaf = null;
+    }
+  }
+
+  function startPhotoSlideshow() {
+    cancelPhotoSlideshow();
+    if (!isAutoAdvance || userPausedManually || isAnyModalOpen()) {
+      updateProgressVisual(0);
+      return;
+    }
+    const item = videos[currentIndex];
+    if (!isPhotoItem(item) || !photoReadyForSlideshow) return;
+
+    const durationMs = photoIntervalSec * 1000;
+    photoSlideStartMs = performance.now();
+
+    function tick(now) {
+      const elapsed = now - photoSlideStartMs;
+      const pct = Math.min(100, (elapsed / durationMs) * 100);
+      updateProgressVisual(pct);
+      if (elapsed < durationMs && !userPausedManually && isAutoAdvance && !isAnyModalOpen()) {
+        photoProgressRaf = requestAnimationFrame(tick);
+      }
+    }
+    photoProgressRaf = requestAnimationFrame(tick);
+
+    photoSlideshowTimer = setTimeout(() => {
+      cancelPhotoSlideshow();
+      if (!isAutoAdvance || userPausedManually || isAnyModalOpen()) return;
+      if (isPhotoItem(videos[currentIndex])) {
+        goToNext();
+      }
+    }, durationMs);
+  }
+
+  function clearAllCardsAndUi() {
+    cancelPhotoSlideshow();
+    teardownCurrentPlayback();
+    container.classList.remove('is-photo-mode');
+    [
+      [cardPrev, videoPrev, photoPrev],
+      [cardCurrent, videoCurrent, photoCurrent],
+      [cardNext, videoNext, photoNext]
+    ].forEach(([cardEl, videoEl, imgEl]) => {
+      cardEl.classList.remove('is-photo');
+      videoEl.pause();
+      videoEl.removeAttribute('src');
+      videoEl.dataset.src = '';
+      videoEl.load();
+      imgEl.removeAttribute('src');
+      imgEl.dataset.src = '';
+    });
+    topTitle.textContent = '';
+    infoTitle.textContent = '';
+    infoTags.innerHTML = '';
+    updateProgressVisual(0);
+    progressBuffered.style.width = '0%';
+  }
+
   // ==========================================
   // 2. Feed Loader & Rendering
   // ==========================================
   let feedAbortCtrl = null;
   let feedRequestSeq = 0;
+  let photoReadyForSlideshow = false;
+  let isTransitioning = false;
 
-  function fetchFeed(initial = false) {
+  function fetchFeed(initial = false, opts = {}) {
     if (initial) {
       if (feedAbortCtrl) {
         feedAbortCtrl.abort();
@@ -474,14 +564,16 @@
     const abortCtrl = new AbortController();
     feedAbortCtrl = abortCtrl;
     const reqSeed = initial ? Math.floor(Math.random() * 2147483647) : feedSeed;
+    const reqFilter = opts.filterOverride || mediaFilter;
+    const reqStartItemId = (opts.startItemOverride !== undefined) ? opts.startItemOverride : startItemId;
     if (initial) {
       spinner.classList.add('active');
     }
 
     const startIndex = initial ? 0 : videos.length;
-    let url = `/Shorts/Feed?startIndex=${startIndex}&limit=20&random=${isRandom}&seed=${reqSeed}`;
+    let url = `/Shorts/Feed?startIndex=${startIndex}&limit=20&random=${isRandom}&seed=${reqSeed}&mediaFilter=${encodeURIComponent(reqFilter)}`;
     if (folderId) url += `&folderId=${encodeURIComponent(folderId)}`;
-    if (startItemId) url += `&startItemId=${encodeURIComponent(startItemId)}`;
+    if (reqStartItemId) url += `&startItemId=${encodeURIComponent(reqStartItemId)}`;
     if (userId) url += `&userId=${encodeURIComponent(userId)}`;
     if (token) url += `&api_key=${encodeURIComponent(token)}`;
 
@@ -495,12 +587,19 @@
         const items = res.items || res.Items || [];
         if (initial) {
           feedSeed = reqSeed;
+          mediaFilter = reqFilter;
+          startItemId = reqStartItemId;
+          if (opts.filterOverride) {
+            localStorage.setItem('shorts_media_filter', mediaFilter);
+            updateMediaFilterUI();
+            flashCenterNotice(mediaFilter === 'photo' ? '仅看图片' : (mediaFilter === 'all' ? '视频 + 图片' : '仅看视频'));
+          }
           videos = items;
           currentIndex = 0;
           if (videos.length === 0) {
-            teardownCurrentPlayback();
+            clearAllCardsAndUi();
             emptyMessage.style.display = 'block';
-            emptyMessage.textContent = '当前文件夹暂无短视频内容';
+            emptyMessage.textContent = mediaFilter === 'photo' ? '当前目录暂无图片' : (mediaFilter === 'all' ? '当前目录暂无视频或图片' : '当前文件夹暂无短视频内容');
           } else {
             emptyMessage.style.display = 'none';
             renderCurrent();
@@ -518,6 +617,9 @@
         if (initial && videos.length === 0) {
           emptyMessage.style.display = 'block';
           emptyMessage.textContent = '加载失败: ' + err.message;
+        } else if (opts.filterOverride) {
+          updateMediaFilterUI();
+          flashCenterNotice('切换失败: ' + err.message);
         }
       })
       .finally(() => {
@@ -612,10 +714,11 @@
   function renderCurrent() {
     if (!videos.length || currentIndex < 0 || currentIndex >= videos.length) return;
 
-    // Cancel any in-progress seek/drag gesture so it cannot leak onto the new video
+    // Cancel any in-progress seek/drag gesture & photo slideshow so they cannot leak onto the new item
     cancelActiveSeeks();
+    cancelPhotoSlideshow();
 
-    // Abort any in-flight background download so new current video gets 100% bandwidth!
+    // Abort any in-flight background download so new current item gets 100% bandwidth!
     if (currentPreloadAbortCtrl) {
       currentPreloadAbortCtrl.abort();
       currentPreloadAbortCtrl = null;
@@ -623,20 +726,27 @@
     clearTimeout(preloadIdleTimer);
 
     const item = videos[currentIndex];
+    const currentIsPhoto = isPhotoItem(item);
     topTitle.textContent = item.parentName || item.ParentName || 'Jellyfin Shorts';
     infoTitle.textContent = item.name || item.Name || '';
 
     // Render metadata tags
-    const durSec = item.durationSeconds || item.DurationSeconds || 0;
-    const durStr = formatDuration(durSec);
     const resStr = (item.width && item.height) ? `${item.width}x${item.height}` : '';
-    const codecStr = (item.videoCodec || item.VideoCodec || '').toUpperCase();
-
-    infoTags.innerHTML = `
-      <span class="meta-badge">${durStr}</span>
-      ${resStr ? `<span class="meta-badge">${resStr}</span>` : ''}
-      ${codecStr ? `<span class="meta-badge">${codecStr}</span>` : ''}
-    `;
+    if (currentIsPhoto) {
+      infoTags.innerHTML = `
+        <span class="meta-badge">图片</span>
+        ${resStr ? `<span class="meta-badge">${resStr}</span>` : ''}
+      `;
+    } else {
+      const durSec = item.durationSeconds || item.DurationSeconds || 0;
+      const durStr = formatDuration(durSec);
+      const codecStr = (item.videoCodec || item.VideoCodec || '').toUpperCase();
+      infoTags.innerHTML = `
+        <span class="meta-badge">${durStr}</span>
+        ${resStr ? `<span class="meta-badge">${resStr}</span>` : ''}
+        ${codecStr ? `<span class="meta-badge">${codecStr}</span>` : ''}
+      `;
+    }
 
     // Like state
     const itemId = item.id || item.Id;
@@ -648,44 +758,82 @@
       likeLabel.textContent = '喜欢';
     }
 
-    // Set Current Video (gets 100% priority)
+    // Current item rendering (Photo vs Video)
     userPausedManually = false;
-    loadCurrentVideoSource(item, 0);
+    updateProgressVisual(0);
+    progressBuffered.style.width = '0%';
 
-    // Standby prev/next cards only set static URLs in Original mode
-    // (Native <video> on Chrome/Firefox cannot decode .m3u8 without hls.js)
-    if (currentQuality === 'original') {
-      if (currentIndex > 0) {
-        const prevItem = videos[currentIndex - 1];
-        const prevSrc = resolveDirectSource(prevItem);
-        if (videoPrev.dataset.src !== prevSrc) {
-          videoPrev.dataset.src = prevSrc;
-          videoPrev.src = prevSrc;
-          videoPrev.preload = 'none';
-        }
-      } else {
-        videoPrev.removeAttribute('src');
-        videoPrev.dataset.src = '';
-      }
+    if (currentIsPhoto) {
+      container.classList.add('is-photo-mode');
+      cardCurrent.classList.add('is-photo');
+      teardownCurrentPlayback();
+      videoCurrent.pause();
+      videoCurrent.removeAttribute('src');
+      videoCurrent.dataset.src = '';
+      videoCurrent.load();
 
-      if (currentIndex + 1 < videos.length) {
-        const nextItem = videos[currentIndex + 1];
-        const nextSrc = resolveDirectSource(nextItem);
-        if (videoNext.dataset.src !== nextSrc) {
-          videoNext.dataset.src = nextSrc;
-          videoNext.src = nextSrc;
-          videoNext.preload = 'none';
-        }
+      const photoUrl = buildPhotoUrl(item);
+      if (photoCurrent.dataset.src !== photoUrl) {
+        photoReadyForSlideshow = false;
+        spinner.classList.add('active');
+        photoCurrent.dataset.src = photoUrl;
+        photoCurrent.src = photoUrl;
+      } else if (photoCurrent.complete && photoCurrent.naturalWidth > 0) {
+        photoReadyForSlideshow = true;
+        spinner.classList.remove('active');
+        startPhotoSlideshow();
       } else {
-        videoNext.removeAttribute('src');
-        videoNext.dataset.src = '';
+        photoReadyForSlideshow = false;
+        spinner.classList.add('active');
       }
     } else {
-      videoPrev.removeAttribute('src');
-      videoPrev.dataset.src = '';
-      videoNext.removeAttribute('src');
-      videoNext.dataset.src = '';
+      photoReadyForSlideshow = false;
+      container.classList.remove('is-photo-mode');
+      cardCurrent.classList.remove('is-photo');
+      photoCurrent.removeAttribute('src');
+      photoCurrent.dataset.src = '';
+      loadCurrentVideoSource(item, 0);
     }
+
+    // Standby prev/next cards
+    function syncStandbyCard(cardEl, videoEl, imgEl, targetItem) {
+      if (!targetItem) {
+        cardEl.classList.remove('is-photo');
+        imgEl.removeAttribute('src');
+        imgEl.dataset.src = '';
+        videoEl.removeAttribute('src');
+        videoEl.dataset.src = '';
+        return;
+      }
+      if (isPhotoItem(targetItem)) {
+        cardEl.classList.add('is-photo');
+        videoEl.removeAttribute('src');
+        videoEl.dataset.src = '';
+        const pUrl = buildPhotoUrl(targetItem);
+        if (imgEl.dataset.src !== pUrl) {
+          imgEl.dataset.src = pUrl;
+          imgEl.src = pUrl;
+        }
+        return;
+      }
+      cardEl.classList.remove('is-photo');
+      imgEl.removeAttribute('src');
+      imgEl.dataset.src = '';
+      if (currentQuality === 'original') {
+        const vSrc = resolveDirectSource(targetItem);
+        if (videoEl.dataset.src !== vSrc) {
+          videoEl.dataset.src = vSrc;
+          videoEl.src = vSrc;
+          videoEl.preload = 'none';
+        }
+      } else {
+        videoEl.removeAttribute('src');
+        videoEl.dataset.src = '';
+      }
+    }
+
+    syncStandbyCard(cardPrev, videoPrev, photoPrev, currentIndex > 0 ? videos[currentIndex - 1] : null);
+    syncStandbyCard(cardNext, videoNext, photoNext, currentIndex + 1 < videos.length ? videos[currentIndex + 1] : null);
 
     // Check if near end to load more feed
     if (currentIndex + 4 >= videos.length && hasMore) {
@@ -694,6 +842,21 @@
 
     scheduleIdleHide();
   }
+
+  photoCurrent.addEventListener('load', () => {
+    spinner.classList.remove('active');
+    if (isPhotoItem(videos[currentIndex])) {
+      photoReadyForSlideshow = true;
+      startPhotoSlideshow();
+    }
+  });
+  photoCurrent.addEventListener('error', () => {
+    if (!photoCurrent.getAttribute('src')) return;
+    photoReadyForSlideshow = false;
+    cancelPhotoSlideshow();
+    spinner.classList.remove('active');
+    flashCenterNotice('图片加载失败');
+  });
 
   // Once current video is playing smoothly, schedule quiet background preload for next video
   videoCurrent.addEventListener('playing', () => {
@@ -742,6 +905,8 @@
   });
 
   function goToNext() {
+    if (isTransitioning) return;
+    cancelPhotoSlideshow();
     if (currentIndex + 1 >= videos.length) {
       viewport.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.4, 1)';
       viewport.style.transform = 'translateY(0)';
@@ -749,12 +914,14 @@
       return;
     }
 
+    isTransitioning = true;
     userPausedManually = false;
     videoCurrent.pause();
     viewport.style.transition = 'transform 0.28s cubic-bezier(0.2, 0.9, 0.4, 1)';
     viewport.style.transform = 'translateY(-100%)';
 
     setTimeout(() => {
+      isTransitioning = false;
       currentIndex++;
       viewport.style.transition = 'none';
       viewport.style.transform = 'translateY(0)';
@@ -763,6 +930,8 @@
   }
 
   function goToPrev() {
+    if (isTransitioning) return;
+    cancelPhotoSlideshow();
     if (currentIndex <= 0) {
       viewport.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.4, 1)';
       viewport.style.transform = 'translateY(0)';
@@ -770,12 +939,14 @@
       return;
     }
 
+    isTransitioning = true;
     userPausedManually = false;
     videoCurrent.pause();
     viewport.style.transition = 'transform 0.28s cubic-bezier(0.2, 0.9, 0.4, 1)';
     viewport.style.transform = 'translateY(100%)';
 
     setTimeout(() => {
+      isTransitioning = false;
       currentIndex--;
       viewport.style.transition = 'none';
       viewport.style.transform = 'translateY(0)';
@@ -787,24 +958,27 @@
   // 3. UI Controls Auto-Hiding (Idle Detection)
   // ==========================================
   let idleTimer = null;
-  let isQualityModalOpen = false;
+  let isSettingsModalOpen = false;
   let isPlaylistModalOpen = false;
-  let isRatioModalOpen = false;
 
   function isAnyModalOpen() {
-    return isQualityModalOpen || isPlaylistModalOpen || isRatioModalOpen;
+    return isSettingsModalOpen || isPlaylistModalOpen;
+  }
+
+  function isCurrentMediaPaused() {
+    return isPhotoItem(videos[currentIndex]) ? (userPausedManually || !isAutoAdvance) : videoCurrent.paused;
   }
 
   function wakeControls() {
     clearTimeout(idleTimer);
     container.classList.remove('idle-hidden');
 
-    if (videoCurrent.paused || isAnyModalOpen()) {
+    if (isCurrentMediaPaused() || isAnyModalOpen()) {
       return;
     }
 
     idleTimer = setTimeout(() => {
-      if (!videoCurrent.paused && !isAnyModalOpen()) {
+      if (!isCurrentMediaPaused() && !isAnyModalOpen()) {
         container.classList.add('idle-hidden');
       }
     }, 2500);
@@ -813,7 +987,7 @@
   function scheduleIdleHide() {
     clearTimeout(idleTimer);
 
-    if (videoCurrent.paused || isAnyModalOpen()) {
+    if (isCurrentMediaPaused() || isAnyModalOpen()) {
       return;
     }
 
@@ -824,7 +998,7 @@
     }
 
     idleTimer = setTimeout(() => {
-      if (!videoCurrent.paused && !isAnyModalOpen()) {
+      if (!isCurrentMediaPaused() && !isAnyModalOpen()) {
         container.classList.add('idle-hidden');
       }
     }, 2500);
@@ -862,82 +1036,27 @@
   });
 
   // ==========================================
-  // 4. Random vs Order Icon Toggle
+  // 4. Media Filter Tabs (Top Bar)
   // ==========================================
-  const SHUFFLE_ICON = `
-    <svg viewBox="0 0 24 24">
-      <path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/>
-    </svg>`;
-
-  const ORDER_ICON = `
-    <svg viewBox="0 0 24 24">
-      <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/>
-    </svg>`;
-
-  function updateRandomButton() {
-    if (isRandom) {
-      randomIconWrapper.innerHTML = SHUFFLE_ICON;
-      btnRandom.classList.add('active-mode');
-      btnRandom.title = '当前：随机推荐（点击切为顺序播放）';
-    } else {
-      randomIconWrapper.innerHTML = ORDER_ICON;
-      btnRandom.classList.remove('active-mode');
-      btnRandom.title = '当前：顺序播放（点击切为随机推荐）';
-    }
+  function updateMediaFilterUI() {
+    mediaFilterTabs.querySelectorAll('.filter-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.filter === mediaFilter);
+    });
   }
 
-  btnRandom.addEventListener('click', () => {
-    isRandom = !isRandom;
-    localStorage.setItem('shorts_random', isRandom);
-    updateRandomButton();
-    flashCenterNotice(isRandom ? '已开启随机流' : '已切换为顺序播放');
-    const currentItem = videos[currentIndex];
-    startItemId = currentItem ? (currentItem.id || currentItem.Id) : startItemId;
-    clearBlobCache();
-    fetchFeed(true);
+  mediaFilterTabs.querySelectorAll('.filter-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextFilter = btn.dataset.filter;
+      if (!MEDIA_FILTERS.includes(nextFilter) || nextFilter === mediaFilter) return;
+      clearBlobCache();
+      fetchFeed(true, { filterOverride: nextFilter, startItemOverride: '' });
+    });
   });
 
   // ==========================================
-  // Auto-Advance vs Single-Loop Toggle
-  // ==========================================
-  const SKIP_NEXT_ICON = `
-    <svg viewBox="0 0 24 24">
-      <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
-    </svg>`;
-
-  const REPEAT_ONE_ICON = `
-    <svg viewBox="0 0 24 24">
-      <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z"/>
-    </svg>`;
-
-  function updateAutoNextButton() {
-    if (isAutoAdvance) {
-      autoNextIconWrapper.innerHTML = SKIP_NEXT_ICON;
-      btnAutoNext.classList.add('active-mode');
-      btnAutoNext.title = '当前：自动切下一个（点击切换为单片循环）';
-      videoCurrent.loop = false;
-    } else {
-      autoNextIconWrapper.innerHTML = REPEAT_ONE_ICON;
-      btnAutoNext.classList.remove('active-mode');
-      btnAutoNext.title = '当前：单片循环（点击切换为自动切下一个）';
-      videoCurrent.loop = true;
-    }
-  }
-
-  btnAutoNext.addEventListener('click', () => {
-    isAutoAdvance = !isAutoAdvance;
-    localStorage.setItem('shorts_auto_advance', isAutoAdvance);
-    updateAutoNextButton();
-    flashCenterNotice(isAutoAdvance ? '已开启自动连播 (播完切下一个)' : '已开启单视频循环');
-  });
-
-  // ==========================================
-  // 5. Quality / Bitrate Selector
+  // 5. Unified Playback Settings Sheet
   // ==========================================
   function updateQualityUI() {
-    const preset = QUALITY_PRESETS.find(q => q.id === currentQuality) || QUALITY_PRESETS[0];
-    qualityLabel.textContent = preset.name;
-
     qualityOptionsEl.innerHTML = QUALITY_PRESETS.map(q => `
       <div class="quality-option-item ${q.id === currentQuality ? 'selected' : ''}" data-id="${q.id}">
         <div>
@@ -954,21 +1073,106 @@
         if (selectedId !== currentQuality) {
           switchQuality(selectedId);
         }
-        closeQualityModal();
+        closeSettingsModal();
       });
     });
   }
 
-  function openQualityModal() {
-    isQualityModalOpen = true;
+  function updateOrderAndAutoNextUI() {
+    orderModeOptionsEl.innerHTML = [
+      { val: true, title: '随机推荐', desc: '洗牌播放' },
+      { val: false, title: '顺序播放', desc: '按目录名称' }
+    ].map(o => `
+      <div class="viewport-pill ${isRandom === o.val ? 'selected' : ''}" data-val="${o.val}">
+        <span class="viewport-pill-title">${o.title}</span>
+        <span class="viewport-pill-desc">${o.desc}</span>
+      </div>
+    `).join('');
+
+    orderModeOptionsEl.querySelectorAll('.viewport-pill').forEach(el => {
+      el.addEventListener('click', () => {
+        const nextVal = el.dataset.val === 'true';
+        if (nextVal !== isRandom) {
+          isRandom = nextVal;
+          localStorage.setItem('shorts_random', isRandom);
+          updateOrderAndAutoNextUI();
+          const currentItem = videos[currentIndex];
+          startItemId = currentItem ? (currentItem.id || currentItem.Id) : startItemId;
+          clearBlobCache();
+          flashCenterNotice(isRandom ? '已开启随机流' : '已切换为顺序播放');
+          fetchFeed(true);
+        }
+      });
+    });
+
+    autoNextModeOptionsEl.innerHTML = [
+      { val: true, title: '自动连播', desc: '播完/到时切下个' },
+      { val: false, title: '单项停留', desc: '视频循环/图片静止' }
+    ].map(o => `
+      <div class="viewport-pill ${isAutoAdvance === o.val ? 'selected' : ''}" data-val="${o.val}">
+        <span class="viewport-pill-title">${o.title}</span>
+        <span class="viewport-pill-desc">${o.desc}</span>
+      </div>
+    `).join('');
+
+    autoNextModeOptionsEl.querySelectorAll('.viewport-pill').forEach(el => {
+      el.addEventListener('click', () => {
+        const nextVal = el.dataset.val === 'true';
+        if (nextVal !== isAutoAdvance) {
+          isAutoAdvance = nextVal;
+          localStorage.setItem('shorts_auto_advance', isAutoAdvance);
+          videoCurrent.loop = !isAutoAdvance;
+          updateOrderAndAutoNextUI();
+          flashCenterNotice(isAutoAdvance ? '已开启自动连播' : '已切换为单项停留');
+          if (isPhotoItem(videos[currentIndex])) {
+            if (isAutoAdvance && !isSettingsModalOpen) {
+              startPhotoSlideshow();
+            } else {
+              cancelPhotoSlideshow();
+              updateProgressVisual(0);
+            }
+          }
+        }
+      });
+    });
+
+    photoIntervalOptionsEl.innerHTML = PHOTO_INTERVALS.map(sec => `
+      <div class="setting-chip ${photoIntervalSec === sec ? 'selected' : ''}" data-sec="${sec}">${sec}s</div>
+    `).join('');
+
+    photoIntervalOptionsEl.querySelectorAll('.setting-chip').forEach(el => {
+      el.addEventListener('click', () => {
+        const sec = parseInt(el.dataset.sec, 10);
+        if (sec && sec !== photoIntervalSec) {
+          photoIntervalSec = sec;
+          localStorage.setItem('shorts_photo_interval', String(sec));
+          updateOrderAndAutoNextUI();
+          flashCenterNotice(`图片轮播间隔: ${sec}s`);
+        }
+      });
+    });
+  }
+
+  function updateSettingsModalUI() {
+    updateOrderAndAutoNextUI();
+    updateDisplaySettingsUI();
     updateQualityUI();
-    qualityModal.classList.add('active');
+  }
+
+  function openSettingsModal() {
+    isSettingsModalOpen = true;
+    cancelPhotoSlideshow();
+    updateSettingsModalUI();
+    settingsModal.classList.add('active');
     wakeControls();
   }
 
-  function closeQualityModal() {
-    isQualityModalOpen = false;
-    qualityModal.classList.remove('active');
+  function closeSettingsModal() {
+    isSettingsModalOpen = false;
+    settingsModal.classList.remove('active');
+    if (isPhotoItem(videos[currentIndex]) && isAutoAdvance && !userPausedManually) {
+      startPhotoSlideshow();
+    }
     scheduleIdleHide();
   }
 
@@ -982,11 +1186,10 @@
 
     clearBlobCache();
 
-    if (videos.length && currentIndex < videos.length) {
+    if (videos.length && currentIndex < videos.length && !isPhotoItem(videos[currentIndex])) {
       const item = videos[currentIndex];
       const prevTime = videoCurrent.currentTime || 0;
 
-      // Clear standby previews so they reload/clear consistently with new quality
       videoPrev.removeAttribute('src');
       videoPrev.dataset.src = '';
       videoNext.removeAttribute('src');
@@ -997,10 +1200,10 @@
     }
   }
 
-  btnQuality.addEventListener('click', openQualityModal);
-  btnCloseQuality.addEventListener('click', closeQualityModal);
-  qualityModal.addEventListener('click', (e) => {
-    if (e.target === qualityModal) closeQualityModal();
+  btnSettings.addEventListener('click', openSettingsModal);
+  btnCloseSettings.addEventListener('click', closeSettingsModal);
+  settingsModal.addEventListener('click', (e) => {
+    if (e.target === settingsModal) closeSettingsModal();
   });
 
   // ==========================================
@@ -1031,12 +1234,13 @@
 
     const rowsHtml = items.map((it, idx) => {
       const id = it.id || it.Id;
-      const name = it.name || it.Name || '未命名视频';
+      const name = it.name || it.Name || '未命名内容';
       const parentName = it.parentName || it.ParentName || '';
-      const dur = formatDuration(it.durationSeconds || it.DurationSeconds || 0);
+      const isPhoto = isPhotoItem(it);
+      const dur = isPhoto ? '图片' : formatDuration(it.durationSeconds || it.DurationSeconds || 0);
       const isActive = id === activeId;
       const metaParts = [];
-      if (isActive) metaParts.push('播放中');
+      if (isActive) metaParts.push('当前');
       if (parentName && !folderId) metaParts.push(parentName);
       metaParts.push(dur);
       return `
@@ -1095,7 +1299,7 @@
     playlistAbortCtrl = abortCtrl;
     const startIdx = append ? playlistItemsCache.length : 0;
 
-    let url = `/Shorts/Items?startIndex=${startIdx}&limit=200`;
+    let url = `/Shorts/Items?startIndex=${startIdx}&limit=200&mediaFilter=${encodeURIComponent(mediaFilter)}`;
     if (folderId) url += `&folderId=${encodeURIComponent(folderId)}`;
     if (userId) url += `&userId=${encodeURIComponent(userId)}`;
     if (playlistCurrentQuery) url += `&q=${encodeURIComponent(playlistCurrentQuery)}`;
@@ -1138,6 +1342,7 @@
 
   function openPlaylistModal() {
     isPlaylistModalOpen = true;
+    cancelPhotoSlideshow();
     playlistModal.classList.add('active');
     wakeControls();
     loadPlaylistItems(playlistSearch.value.trim());
@@ -1146,6 +1351,9 @@
   function closePlaylistModal() {
     isPlaylistModalOpen = false;
     playlistModal.classList.remove('active');
+    if (isPhotoItem(videos[currentIndex]) && isAutoAdvance && !userPausedManually) {
+      startPhotoSlideshow();
+    }
     scheduleIdleHide();
   }
 
@@ -1165,6 +1373,26 @@
   // 6. Playback & Touch Interactions
   // ==========================================
   function togglePlayPause() {
+    if (isPhotoItem(videos[currentIndex])) {
+      if (!isAutoAdvance) {
+        wakeControls();
+        flashCenterNotice('请在设置中开启自动连播');
+        return;
+      }
+      if (userPausedManually) {
+        userPausedManually = false;
+        startPhotoSlideshow();
+        showCenterIcon('play');
+        scheduleIdleHide();
+      } else {
+        userPausedManually = true;
+        cancelPhotoSlideshow();
+        showCenterIcon('pause');
+        wakeControls();
+      }
+      return;
+    }
+
     if (videoCurrent.paused) {
       userPausedManually = false;
       playCurrentVideo();
@@ -1331,7 +1559,7 @@
   }
 
   function isScrollableModalTarget(target) {
-    return Boolean(target && target.closest('.playlist-list, .ratio-sheet'));
+    return Boolean(target && target.closest('.playlist-list, .settings-sheet'));
   }
 
   // Unconditionally block document-level elastic rubber-banding on mobile browsers,
@@ -1395,7 +1623,8 @@
     // Lock gesture direction once movement passes threshold
     if (!gestureAxis && (Math.abs(diffX) > 8 || Math.abs(diffY) > 8)) {
       const dur = videoCurrent.duration;
-      if (Math.abs(diffX) > Math.abs(diffY) * 1.2 && dur && isFinite(dur) && dur > 0) {
+      const canSeekHorizontal = !isPhotoItem(videos[currentIndex]) && dur && isFinite(dur) && dur > 0;
+      if (Math.abs(diffX) > Math.abs(diffY) * 1.2 && canSeekHorizontal) {
         gestureAxis = 'horizontal';
         progressContainer.classList.add('scrubbing');
       } else {
@@ -1551,9 +1780,8 @@
   }, { passive: true });
 
   function closeActiveModal() {
-    if (isQualityModalOpen) { closeQualityModal(); return true; }
+    if (isSettingsModalOpen) { closeSettingsModal(); return true; }
     if (isPlaylistModalOpen) { closePlaylistModal(); return true; }
-    if (isRatioModalOpen) { closeRatioModal(); return true; }
     return false;
   }
 
@@ -1569,10 +1797,10 @@
       goToPrev();
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      seekByDelta(-5);
+      if (isPhotoItem(videos[currentIndex])) goToPrev(); else seekByDelta(-5);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      seekByDelta(5);
+      if (isPhotoItem(videos[currentIndex])) goToNext(); else seekByDelta(5);
     } else if (e.key === ' ') {
       e.preventDefault();
       togglePlayPause();
@@ -1581,7 +1809,13 @@
     } else if (e.key === 'm') {
       toggleMute();
     } else if (e.key === 'l' || e.key === 'L') {
-      btnAutoNext.click();
+      isAutoAdvance = !isAutoAdvance;
+      localStorage.setItem('shorts_auto_advance', isAutoAdvance);
+      videoCurrent.loop = !isAutoAdvance;
+      flashCenterNotice(isAutoAdvance ? '已开启自动连播' : '已切换为单项停留');
+      if (isPhotoItem(videos[currentIndex])) {
+        if (isAutoAdvance) startPhotoSlideshow(); else { cancelPhotoSlideshow(); updateProgressVisual(0); }
+      }
     }
   });
 
@@ -1709,22 +1943,18 @@
       if (currentRatio !== 'contain') {
         card.classList.add(`ratio-${currentRatio}`);
       }
-      const videoEl = card.querySelector('video');
-      if (videoEl) {
+      card.querySelectorAll('video, .photo-view').forEach(mediaEl => {
         if (forcedRatio && !supportsContainerQuery && cw > 0 && ch > 0) {
           const w = Math.min(cw, ch * forcedRatio);
           const h = Math.min(ch, cw / forcedRatio);
-          videoEl.style.width = `${Math.round(w)}px`;
-          videoEl.style.height = `${Math.round(h)}px`;
+          mediaEl.style.width = `${Math.round(w)}px`;
+          mediaEl.style.height = `${Math.round(h)}px`;
         } else {
-          videoEl.style.width = '';
-          videoEl.style.height = '';
+          mediaEl.style.width = '';
+          mediaEl.style.height = '';
         }
-      }
+      });
     });
-
-    const ratioPreset = RATIO_PRESETS.find(r => r.id === currentRatio) || RATIO_PRESETS[0];
-    ratioLabel.textContent = ratioPreset.shortLabel;
   }
 
   window.addEventListener('resize', () => {
@@ -1733,7 +1963,7 @@
     }
   });
 
-  function updateRatioModalUI() {
+  function updateDisplaySettingsUI() {
     viewportModeOptionsEl.innerHTML = VIEWPORT_MODES.map(m => `
       <div class="viewport-pill ${m.id === viewportMode ? 'selected' : ''}" data-mode="${m.id}">
         <span class="viewport-pill-title">${m.name}</span>
@@ -1748,7 +1978,7 @@
           viewportMode = mode;
           localStorage.setItem('shorts_viewport_mode', viewportMode);
           applyDisplayLayout();
-          updateRatioModalUI();
+          updateDisplaySettingsUI();
           const mObj = VIEWPORT_MODES.find(m => m.id === viewportMode);
           flashCenterNotice(`视口: ${mObj ? mObj.name : viewportMode}`);
         }
@@ -1756,16 +1986,10 @@
     });
 
     ratioOptionsEl.innerHTML = RATIO_PRESETS.map(r => `
-      <div class="quality-option-item ${r.id === currentRatio ? 'selected' : ''}" data-ratio="${r.id}">
-        <div>
-          <span class="quality-name">${r.name}</span>
-          <span class="quality-desc">${r.desc}</span>
-        </div>
-        <div class="quality-check">✓</div>
-      </div>
+      <div class="setting-chip ${r.id === currentRatio ? 'selected' : ''}" data-ratio="${r.id}">${r.name}</div>
     `).join('');
 
-    ratioOptionsEl.querySelectorAll('.quality-option-item').forEach(el => {
+    ratioOptionsEl.querySelectorAll('.setting-chip').forEach(el => {
       el.addEventListener('click', () => {
         const ratioId = el.dataset.ratio;
         if (ratioId !== currentRatio) {
@@ -1773,37 +1997,18 @@
           localStorage.setItem('shorts_aspect_ratio', currentRatio);
           localStorage.setItem('shorts_fit_cover', String(currentRatio === 'cover'));
           applyDisplayLayout();
-          updateRatioModalUI();
+          updateDisplaySettingsUI();
           const rObj = RATIO_PRESETS.find(r => r.id === currentRatio);
           flashCenterNotice(`画面比例: ${rObj ? rObj.name : currentRatio}`);
         }
-        closeRatioModal();
       });
     });
   }
 
-  function openRatioModal() {
-    isRatioModalOpen = true;
-    updateRatioModalUI();
-    ratioModal.classList.add('active');
-    wakeControls();
-  }
-
-  function closeRatioModal() {
-    isRatioModalOpen = false;
-    ratioModal.classList.remove('active');
-    scheduleIdleHide();
-  }
-
-  btnFit.addEventListener('click', openRatioModal);
-  btnCloseRatio.addEventListener('click', closeRatioModal);
-  ratioModal.addEventListener('click', (e) => {
-    if (e.target === ratioModal) closeRatioModal();
-  });
-
   btnLike.addEventListener('click', toggleLike);
 
   function closeShorts() {
+    cancelPhotoSlideshow();
     clearBlobCache();
     teardownCurrentPlayback();
     if (window.parent && window.parent !== window && window.parent.closeShortsModal) {
@@ -1816,6 +2021,7 @@
   }
 
   window.addEventListener('pagehide', () => {
+    cancelPhotoSlideshow();
     teardownCurrentPlayback();
   });
 
@@ -1824,11 +2030,11 @@
   // Initialize
   videoCurrent.defaultMuted = isMuted;
   videoCurrent.muted = isMuted;
+  videoCurrent.loop = !isAutoAdvance;
   updateMuteState();
+  updateMediaFilterUI();
   applyDisplayLayout();
-  updateRandomButton();
-  updateAutoNextButton();
-  updateQualityUI();
+  updateSettingsModalUI();
   fetchFeed(true);
 
 })();

@@ -61,7 +61,8 @@ public class ShortsController : ControllerBase
         [FromQuery] bool? random,
         [FromQuery] int? maxDurationMinutes,
         [FromQuery] Guid? startItemId,
-        [FromQuery] int? seed)
+        [FromQuery] int? seed,
+        [FromQuery] string? mediaFilter)
     {
         User? user = GetCurrentUser(userId);
 
@@ -74,7 +75,8 @@ public class ShortsController : ControllerBase
             random,
             maxDurationMinutes,
             startItemId,
-            seed);
+            seed,
+            mediaFilter);
 
         return Ok(result);
     }
@@ -91,7 +93,8 @@ public class ShortsController : ControllerBase
         [FromQuery] string? q,
         [FromQuery] int? startIndex,
         [FromQuery] int? limit,
-        [FromQuery] int? maxDurationMinutes)
+        [FromQuery] int? maxDurationMinutes,
+        [FromQuery] string? mediaFilter)
     {
         User? user = GetCurrentUser(userId);
 
@@ -102,7 +105,8 @@ public class ShortsController : ControllerBase
             q,
             startIndex,
             limit,
-            maxDurationMinutes);
+            maxDurationMinutes,
+            mediaFilter);
 
         return Ok(result);
     }

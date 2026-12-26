@@ -74,7 +74,7 @@
     return modalEl;
   }
 
-  window.openShortsModal = function (folderId, startItemId) {
+  window.openShortsModal = function (folderId, startItemId, mediaFilter) {
     createModal();
 
     // Remove any previous iframe to free memory and prevent duplicate instances
@@ -92,6 +92,7 @@
     let url = `/Shorts/app?t=${Date.now()}`;
     if (folderId) url += `&folderId=${encodeURIComponent(folderId)}`;
     if (startItemId) url += `&startItemId=${encodeURIComponent(startItemId)}`;
+    if (mediaFilter) url += `&mediaFilter=${encodeURIComponent(mediaFilter)}`;
     if (userId) url += `&userId=${encodeURIComponent(userId)}`;
     if (token) url += `&api_key=${encodeURIComponent(token)}`;
 
@@ -170,9 +171,9 @@
     return params.get('id') || params.get('parentId') || params.get('topParentId') || '';
   }
 
-  function createAndAppendButton(container, folderId, startItemId, titleText) {
+  function createAndAppendButton(container, folderId, startItemId, titleText, mediaFilter) {
     const existing = container.querySelector('.btn-shorts-launch');
-    const desiredKey = `${folderId || ''}|${startItemId || ''}`;
+    const desiredKey = `${folderId || ''}|${startItemId || ''}|${mediaFilter || ''}`;
     if (existing) {
       if (existing.dataset.shortsKey === desiredKey) return;
       existing.remove();
@@ -220,7 +221,7 @@
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      window.openShortsModal(folderId, startItemId);
+      window.openShortsModal(folderId, startItemId, mediaFilter);
     });
 
     container.appendChild(btn);
@@ -245,7 +246,7 @@
       if (existing) existing.remove();
       return;
     }
-    if (existing && (existing.dataset.shortsKey === `${itemId}|` || existing.dataset.shortsKey.endsWith(`|${itemId}`))) {
+    if (existing && (existing.dataset.shortsKey.startsWith(`${itemId}||`) || existing.dataset.shortsKey.includes(`|${itemId}|`))) {
       return;
     }
 
@@ -263,11 +264,13 @@
         const isContainer = item.IsFolder || item.Type === 'Playlist' || item.Type === 'BoxSet' || item.Type === 'Series' || item.Type === 'Season';
         if (isContainer) {
           lastIneligibleId = null;
-          createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)');
+          createAndAppendButton(container, itemId, '', '刷短视频 / 图集 (Shorts)', '');
           return;
         }
 
-        if (item.MediaType && item.MediaType !== 'Video') {
+        const isPhoto = item.MediaType === 'Photo' || item.Type === 'Photo';
+        const isVideo = !item.MediaType || item.MediaType === 'Video';
+        if (!isVideo && !isPhoto) {
           lastIneligibleId = itemId;
           const staleBtn = container.querySelector('.btn-shorts-launch');
           if (staleBtn) staleBtn.remove();
@@ -276,15 +279,16 @@
 
         lastIneligibleId = null;
         const resolvedFolderId = item.ParentId || item.Id || itemId;
-        createAndAppendButton(container, resolvedFolderId, item.Id || itemId, '使用 Shorts 播放器播放');
+        const filter = isPhoto ? 'photo' : 'video';
+        createAndAppendButton(container, resolvedFolderId, item.Id || itemId, isPhoto ? '使用 Shorts 浏览图片' : '使用 Shorts 播放器播放', filter);
       }).catch(() => {
         if (pendingCheckId !== itemId) return;
         pendingCheckId = null;
         if (getFolderIdFromUrl() !== itemId) return;
-        createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)');
+        createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)', '');
       });
     } else {
-      createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)');
+      createAndAppendButton(container, itemId, '', '刷短视频 (Shorts)', '');
     }
   }
 
