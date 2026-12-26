@@ -715,7 +715,7 @@
     if (!videos.length || currentIndex < 0 || currentIndex >= videos.length) return;
 
     // Cancel any in-progress seek/drag gesture & photo slideshow so they cannot leak onto the new item
-    cancelActiveSeeks();
+    cancelActiveSeeks(false);
     cancelPhotoSlideshow();
 
     // Abort any in-flight background download so new current item gets 100% bandwidth!
@@ -882,7 +882,7 @@
 
   videoCurrent.addEventListener('canplay', () => {
     spinner.classList.remove('active');
-    if (videoCurrent.paused && !userPausedManually) {
+    if (videoCurrent.paused && !userPausedManually && !isScrubbing && gestureAxis !== 'horizontal') {
       playCurrentVideo();
     }
   });
@@ -1469,6 +1469,13 @@
   let seekPreviewHideTimer = null;
   let seekItemId = '';
   let activeTouchId = null;
+  let longPressTimer = null;
+  let longPressTriggered = false;
+  let wasPlayingBeforeScrub = false;
+  let liveScrubStartTime = 0;
+  let liveScrubItemId = '';
+  let lastLiveSeekMs = 0;
+  let lastLiveSeekTime = -1;
   let isSwiping = false;
   let isTouchMoved = false;
   let touchActive = false;
@@ -1479,6 +1486,72 @@
   let scrubPointerId = null;
   let scrubTargetTime = 0;
   let scrubItemId = '';
+
+  function toggleControls() {
+    if (container.classList.contains('idle-hidden')) {
+      wakeControls();
+    } else {
+      clearTimeout(idleTimer);
+      container.classList.add('idle-hidden');
+    }
+  }
+
+  function clearLongPressTimer() {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }
+
+  function canLiveScrub() {
+    return currentQuality === 'original' && !hlsCurrent && !isPhotoItem(videos[currentIndex]);
+  }
+
+  function beginLiveScrub() {
+    wasPlayingBeforeScrub = false;
+    liveScrubStartTime = 0;
+    liveScrubItemId = '';
+    lastLiveSeekMs = 0;
+    lastLiveSeekTime = -1;
+    if (!canLiveScrub()) return;
+    liveScrubStartTime = videoCurrent.currentTime || 0;
+    liveScrubItemId = getCurrentVideoId();
+    wasPlayingBeforeScrub = !videoCurrent.paused && !userPausedManually;
+    if (wasPlayingBeforeScrub) {
+      videoCurrent.pause();
+    }
+  }
+
+  function applyLiveScrubFrame(targetTime) {
+    if (!canLiveScrub() || videoCurrent.seeking) return;
+    const now = performance.now();
+    if (now - lastLiveSeekMs < 90 || Math.abs(targetTime - lastLiveSeekTime) < 0.35) return;
+    lastLiveSeekMs = now;
+    lastLiveSeekTime = targetTime;
+    try {
+      videoCurrent.currentTime = targetTime;
+    } catch (err) {}
+  }
+
+  function endLiveScrub(shouldResume, restoreStart = false) {
+    const sameItem = Boolean(liveScrubItemId && liveScrubItemId === getCurrentVideoId());
+    const startTime = liveScrubStartTime;
+    const resume = wasPlayingBeforeScrub && shouldResume && sameItem && !userPausedManually;
+    wasPlayingBeforeScrub = false;
+    liveScrubStartTime = 0;
+    liveScrubItemId = '';
+    lastLiveSeekMs = 0;
+    lastLiveSeekTime = -1;
+    if (restoreStart && sameItem && videoCurrent.duration && isFinite(videoCurrent.duration)) {
+      try {
+        videoCurrent.currentTime = startTime;
+        updateProgressVisual((startTime / videoCurrent.duration) * 100);
+      } catch (err) {}
+    }
+    if (resume) {
+      playCurrentVideo();
+    }
+  }
 
   function getCurrentVideoId() {
     const item = videos[currentIndex];
@@ -1493,7 +1566,9 @@
     return null;
   }
 
-  function cancelActiveSeeks() {
+  function cancelActiveSeeks(restorePlayback = true) {
+    clearLongPressTimer();
+    longPressTriggered = false;
     if (isScrubbing) {
       const capturedId = scrubPointerId;
       isScrubbing = false;
@@ -1504,8 +1579,10 @@
           progressContainer.releasePointerCapture(capturedId);
         } catch (err) {}
       }
+      endLiveScrub(restorePlayback, restorePlayback);
     }
     if (touchActive || gestureAxis === 'horizontal') {
+      const wasHorizontal = gestureAxis === 'horizontal';
       touchActive = false;
       activeTouchId = null;
       gestureAxis = null;
@@ -1514,6 +1591,9 @@
       touchDiffY = 0;
       seekItemId = '';
       viewport.style.transform = 'translateY(0)';
+      if (wasHorizontal) {
+        endLiveScrub(restorePlayback, restorePlayback);
+      }
     }
     progressContainer.classList.remove('scrubbing');
     hideSeekPreview();
@@ -1600,7 +1680,24 @@
     seekItemId = getCurrentVideoId();
     isSwiping = false;
     isTouchMoved = false;
+    longPressTriggered = false;
+    clearLongPressTimer();
     viewport.style.transition = 'none';
+
+    const pressX = t.clientX;
+    const pressY = t.clientY;
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      if (!touchActive || isTouchMoved || gestureAxis || !videos.length) return;
+      longPressTriggered = true;
+      if (navigator.vibrate) {
+        try { navigator.vibrate(25); } catch (err) {}
+      }
+      const item = videos[currentIndex];
+      const wasLiked = item && likedItems.has(item.id || item.Id);
+      toggleLike({ clientX: pressX, clientY: pressY });
+      flashCenterNotice(wasLiked ? '已取消收藏' : '已收藏');
+    }, 480);
   }, { passive: true });
 
   window.addEventListener('touchmove', (e) => {
@@ -1608,7 +1705,7 @@
     if (e.cancelable) {
       e.preventDefault();
     }
-    if (!touchActive || e.touches.length !== 1) return;
+    if (!touchActive || longPressTriggered || e.touches.length !== 1) return;
 
     const t = findTouchById(e.touches, activeTouchId);
     if (!t) return;
@@ -1618,6 +1715,7 @@
     // Movement > 5px indicates a genuine swipe rather than a tap
     if (Math.abs(diffX) > 5 || Math.abs(diffY) > 5) {
       isTouchMoved = true;
+      clearLongPressTimer();
     }
 
     // Lock gesture direction once movement passes threshold
@@ -1627,6 +1725,7 @@
       if (Math.abs(diffX) > Math.abs(diffY) * 1.2 && canSeekHorizontal) {
         gestureAxis = 'horizontal';
         progressContainer.classList.add('scrubbing');
+        beginLiveScrub();
       } else {
         gestureAxis = 'vertical';
       }
@@ -1644,6 +1743,7 @@
       const deltaSec = Math.round(seekPreviewTarget - seekStartTime);
       updateProgressVisual((seekPreviewTarget / dur) * 100);
       showSeekPreview(seekPreviewTarget, dur, deltaSec);
+      applyLiveScrubFrame(seekPreviewTarget);
       return;
     }
 
@@ -1663,8 +1763,19 @@
     const endedTouch = findTouchById(e.changedTouches, activeTouchId);
     if (!endedTouch) return;
 
+    clearLongPressTimer();
     touchActive = false;
     activeTouchId = null;
+
+    if (longPressTriggered) {
+      longPressTriggered = false;
+      lastTouchEndTime = Date.now();
+      gestureAxis = null;
+      isSwiping = false;
+      isTouchMoved = false;
+      touchDiffY = 0;
+      return;
+    }
 
     if (gestureAxis === 'horizontal') {
       const sameItem = Boolean(seekItemId && seekItemId === getCurrentVideoId());
@@ -1674,9 +1785,8 @@
       if (!cancelled && sameItem && videoCurrent.duration && isFinite(videoCurrent.duration)) {
         videoCurrent.currentTime = seekPreviewTarget;
         updateProgressVisual((seekPreviewTarget / videoCurrent.duration) * 100);
-      } else if (videoCurrent.duration && isFinite(videoCurrent.duration)) {
-        updateProgressVisual(((videoCurrent.currentTime || 0) / videoCurrent.duration) * 100);
       }
+      endLiveScrub(sameItem, cancelled && sameItem);
       lastTouchEndTime = Date.now();
       gestureAxis = null;
       isSwiping = false;
@@ -1738,29 +1848,25 @@
     handleTapOrClick(e.clientX, e.clientY);
   });
 
-  // Handle single tap (toggle play/pause) and double tap (like)
-  function handleTapOrClick(x, y) {
+  // Handle single tap (toggle controls) and double tap (toggle play/pause)
+  function handleTapOrClick() {
     const now = Date.now();
 
-    // Double tap -> Heart animation + Like!
-    if (now - lastTapTime < 240) {
+    // Double tap -> Toggle Play / Pause!
+    if (now - lastTapTime < 260) {
       clearTimeout(tapTimer);
       tapTimer = null;
       lastTapTime = 0;
-      triggerHeartAnimation(x, y);
-      const item = videos[currentIndex];
-      if (item && !likedItems.has(item.id || item.Id)) {
-        toggleLike();
-      }
+      togglePlayPause();
       return;
     }
 
-    // Single tap -> Toggle Play / Pause!
+    // Single tap -> Show / Hide controls!
     lastTapTime = now;
     tapTimer = setTimeout(() => {
       tapTimer = null;
-      togglePlayPause();
-    }, 240);
+      toggleControls();
+    }, 260);
   }
 
   // Mouse Wheel Gesture (throttled)
@@ -1856,8 +1962,10 @@
 
     const ratio = getScrubRatio(e.clientX);
     scrubTargetTime = ratio * dur;
+    beginLiveScrub();
     updateProgressVisual(ratio * 100);
     showSeekPreview(scrubTargetTime, dur);
+    applyLiveScrubFrame(scrubTargetTime);
     wakeControls();
   });
 
@@ -1872,6 +1980,7 @@
     scrubTargetTime = ratio * dur;
     updateProgressVisual(ratio * 100);
     showSeekPreview(scrubTargetTime, dur);
+    applyLiveScrubFrame(scrubTargetTime);
   });
 
   function finishProgressScrub(e, cancelled = false) {
@@ -1891,9 +2000,8 @@
     if (!cancelled && sameItem && dur && isFinite(dur)) {
       videoCurrent.currentTime = scrubTargetTime;
       updateProgressVisual((scrubTargetTime / dur) * 100);
-    } else if (dur && isFinite(dur)) {
-      updateProgressVisual(((videoCurrent.currentTime || 0) / dur) * 100);
     }
+    endLiveScrub(sameItem, cancelled && sameItem);
     scheduleIdleHide();
   }
 
