@@ -1222,10 +1222,16 @@
     return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  function buildThumbUrl(itemId) {
+    let url = `/Items/${encodeURIComponent(itemId)}/Images/Primary?maxWidth=160&quality=80`;
+    if (token) url += `&api_key=${encodeURIComponent(token)}`;
+    return url;
+  }
+
   function renderPlaylistItems(items, totalCount) {
     playlistCount.textContent = totalCount > 0 ? `(${totalCount})` : '';
     if (!items.length) {
-      playlistItemsEl.innerHTML = '<div class="playlist-empty">没有找到匹配的视频</div>';
+      playlistItemsEl.innerHTML = '<div class="playlist-empty">没有找到匹配的内容</div>';
       return;
     }
 
@@ -1243,20 +1249,32 @@
       if (isActive) metaParts.push('当前');
       if (parentName && !folderId) metaParts.push(parentName);
       metaParts.push(dur);
+      const thumbUrl = buildThumbUrl(id);
       return `
         <div class="playlist-item ${isActive ? 'active' : ''}" data-id="${escapeHtml(id)}" data-name="${escapeHtml(name)}">
-          <span class="playlist-item-name">${idx + 1}. ${escapeHtml(name)}</span>
-          <span class="playlist-item-meta">${escapeHtml(metaParts.join(' · '))}</span>
+          <div class="playlist-thumb-wrap">
+            <img class="playlist-thumb" src="${escapeHtml(thumbUrl)}" loading="lazy" decoding="async" alt="">
+          </div>
+          <div class="playlist-item-info">
+            <span class="playlist-item-name">${idx + 1}. ${escapeHtml(name)}</span>
+            <span class="playlist-item-meta">${escapeHtml(metaParts.join(' · '))}</span>
+          </div>
         </div>
       `;
     }).join('');
 
     const hasMorePlaylist = items.length < totalCount;
     const footerHtml = hasMorePlaylist
-      ? `<div id="playlist-load-more" class="playlist-empty" style="cursor:pointer;padding:12px 0;">还有 ${totalCount - items.length} 个视频，向下滚动或点击加载更多</div>`
+      ? `<div id="playlist-load-more" class="playlist-empty" style="cursor:pointer;padding:12px 0;">还有 ${totalCount - items.length} 项内容，向下滚动或点击加载更多</div>`
       : '';
 
     playlistItemsEl.innerHTML = rowsHtml + footerHtml;
+
+    playlistItemsEl.querySelectorAll('.playlist-thumb').forEach(img => {
+      img.addEventListener('error', () => {
+        img.style.display = 'none';
+      }, { once: true });
+    });
 
     playlistItemsEl.querySelectorAll('.playlist-item').forEach(el => {
       el.addEventListener('click', () => {
